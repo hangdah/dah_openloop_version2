@@ -6,11 +6,11 @@
 #include "epwm_openloop.h"
 #include "epwm.h"
 
-/* 默认值在程序装载时建立；重新初始化会使用当前 Config，不会恢复这些初值。 */
+// 默认值在程序装载时建立；重新初始化会使用当前 Config，不会恢复这些初值。
 static EPWMOpenLoopController epwm1_openloop_controller =
 {
     EPWM_OPEN_LOOP_1,
-    {150000000.0f, 160000.0f, 0.5f, 0.1f}, // CPU Hz、PWM Hz、占空比、死区 us
+    {150000000.0f, 160000.0f, 0.5f, 0.1f},                      // CPU Hz、PWM Hz、占空比、死区 us
     {0},
     {0.0f, 0U, 0U}
 };
@@ -18,7 +18,7 @@ static EPWMOpenLoopController epwm1_openloop_controller =
 static EPWMOpenLoopController epwm2_openloop_controller =
 {
     EPWM_OPEN_LOOP_2,
-    {150000000.0f, 300000.0f, 0.5f, 0.1f}, // CPU Hz、PWM Hz、占空比、死区 us
+    {150000000.0f, 300000.0f, 0.5f, 0.1f},                      // CPU Hz、PWM Hz、占空比、死区 us
     {0},
     {0.0f, 0U, 0U}
 };
@@ -28,21 +28,32 @@ static Uint16 EPWMOpenLoop_PWMValues_Init(EPWMOpenLoopController *p);
 static Uint16 DutyToCompare(float duty, Uint16 tbprd, Uint16 *compare);
 static Uint16 EPWMOpenLoop_ApplyDuty(EPWMOpenLoopController *p, float duty);
 
-/* 获取 Boost 的静态句柄地址，不执行硬件初始化。 */
+/**
+ * @brief                    获取 Boost 的静态开环句柄。
+ * @return                   Boost 的静态开环句柄。
+ * @note                     两个静态对象分别管理 ePWM1/ePWM2，无动态内存分配；本函数不执行初始化。
+ */
 EPWMOpenLoopController *GetEPWM1OpenLoopHandle(void)
 {
-    // 返回同一个静态对象，供配置、初始化和前台任务共享。
-    return &epwm1_openloop_controller;
+    return &epwm1_openloop_controller;                          // 返回同一个静态对象，供配置、初始化和前台任务共享。
 }
 
-/* 获取 LLC 的静态句柄地址，不执行硬件初始化。 */
+/**
+ * @brief                    获取 LLC 的静态开环句柄。
+ * @return                   LLC 的静态开环句柄。
+ * @note                     不执行硬件初始化。
+ */
 EPWMOpenLoopController *GetEPWM2OpenLoopHandle(void)
 {
-    // ePWM2 拥有独立配置和状态，不与 ePWM1 共用对象。
-    return &epwm2_openloop_controller;
+    return &epwm2_openloop_controller;                          // ePWM2 拥有独立配置和状态，不与 ePWM1 共用对象。
 }
 
-/* 硬件访问仅允许 ePWM1/ePWM2，避免误写逆变器使用的 ePWM3/ePWM4。 */
+/**
+ * @brief                    根据句柄选择 ePWM1/ePWM2 寄存器地址。
+ * @param[in] p              功率级句柄，包含配置、生效参数和运行状态。
+ * @return                   对应的寄存器地址；空句柄或不支持的模块返回空指针。
+ * @note                     仅允许访问 ePWM1/ePWM2，避免误写逆变器使用的 ePWM3/ePWM4。
+ */
 static volatile struct EPWM_REGS *EPWMOpenLoop_GetRegs(EPWMOpenLoopController *p)
 {
     // 空句柄或不支持的 Module 均返回空地址，调用方据此拒绝操作。
@@ -59,7 +70,13 @@ static volatile struct EPWM_REGS *EPWMOpenLoop_GetRegs(EPWMOpenLoopController *p
     }
 }
 
-/* 读取 p->Config 并初始化该路 ePWM；成功返回 1，失败返回 0，输出仍保持封锁。 */
+/**
+ * @brief                    读取 Config，换算并装载该路 ePWM 参数。
+ * @param[in,out] p          功率级句柄，包含配置、生效参数和运行状态。
+ * @return                   1：初始化成功；0：句柄、模块或配置无效。
+ * @note                     调用前须关闭中断并冻结时基；初始化后仍保持输出封锁，不开始发波。
+ * @note                     初始化失败时不允许启动该路输出。
+ */
 Uint16 EPWMOpenLoop_Init(EPWMOpenLoopController *p)
 {
     volatile struct EPWM_REGS *regs = EPWMOpenLoop_GetRegs(p);
@@ -68,8 +85,7 @@ Uint16 EPWMOpenLoop_Init(EPWMOpenLoopController *p)
     {
         return 0U;
     }
-    // 先封锁输出并清除旧成功标志，配置校验失败时不会继续启动。
-    EPWMOpenLoop_Disable(p);
+    EPWMOpenLoop_Disable(p);                                    // 先封锁输出并清除旧成功标志，配置校验失败时不会继续启动。
     p->State.Initialized = 0U;
     // 换算函数在此处实际执行，周期、比较值和死区结果保存在 PWM 中。
     if (EPWMOpenLoop_PWMValues_Init(p) == 0U)
@@ -94,20 +110,23 @@ Uint16 EPWMOpenLoop_Init(EPWMOpenLoopController *p)
     regs->CMPB = p->PWM.Compare;
     regs->DBRED = p->PWM.DeadTime;
     regs->DBFED = p->PWM.DeadTime;
-    // 本路不产生 ADC SOC 或 ePWM 中断，在线更新由前台完成。
-    regs->ETSEL.bit.SOCAEN = 0;
+    regs->ETSEL.bit.SOCAEN = 0;                                 // 本路不产生 ADC SOC 或 ePWM 中断，在线更新由前台完成。
     regs->ETSEL.bit.SOCBEN = 0;
     regs->ETSEL.bit.INTEN = 0;
     EDIS;
 
-    // 初始占空比转为在线给定；只标记初始化成功，不在这里解除封锁。
-    p->State.Duty = p->Config.Duty;
+    p->State.Duty = p->Config.Duty;                             // 初始占空比转为在线给定；只标记初始化成功，不在这里解除封锁。
     p->State.Initialized = 1U;
     return 1U;
 }
 
-/* 周期与死区仅在初始化时换算，在线占空比使用已生效的 TBPRD。 */
-/* 内部参数换算：Config 为输入，PWM 为输出；返回 1 成功、0 失败，不写硬件。 */
+/**
+ * @brief                    校验 Config 并换算周期、比较值和死区。
+ * @param[in,out] p          功率级句柄，包含配置、生效参数和运行状态。
+ * @return                   1：换算成功；0：配置无效。
+ * @note                     Config 为输入，PWM 为输出；本函数不写硬件。
+ * @note                     周期和死区仅初始化时换算，在线占空比使用已生效的 TBPRD。
+ */
 static Uint16 EPWMOpenLoop_PWMValues_Init(EPWMOpenLoopController *p)
 {
     float period;
@@ -132,15 +151,13 @@ static Uint16 EPWMOpenLoop_PWMValues_Init(EPWMOpenLoopController *p)
     {
         return 0U;
     }
-    // 占空比还需检查取整结果，避免比较值落到 0 或 TBPRD 的特殊端点。
-    tbprd = (Uint16)(period + 0.5f);
+    tbprd = (Uint16)(period + 0.5f);                            // 占空比还需检查取整结果，避免比较值落到 0 或 TBPRD 的特殊端点。
     if (DutyToCompare(p->Config.Duty, tbprd, &compare) == 0U)
     {
         return 0U;
     }
 
-    // 全部校验通过后保存换算结果，实际频率和占空比包含取整影响。
-    p->PWM.TBPRD = tbprd;
+    p->PWM.TBPRD = tbprd;                                       // 全部校验通过后保存换算结果，实际频率和占空比包含取整影响。
     p->PWM.Compare = compare;
     p->PWM.DeadTime = (Uint16)(deadTime + 0.5f);
     p->PWM.FrequencyHz = p->Config.CPUFrequencyHz / (2.0f * (float)tbprd);
@@ -148,7 +165,12 @@ static Uint16 EPWMOpenLoop_PWMValues_Init(EPWMOpenLoopController *p)
     return 1U;
 }
 
-/* 解除已初始化通道的 OST；1 表示提交使能请求，0 表示拒绝。本函数不启动全局时基。 */
+/**
+ * @brief                    解除已初始化通道的 OST 封锁。
+ * @param[in,out] p          功率级句柄，包含配置、生效参数和运行状态。
+ * @return                   1：已提交使能请求；0：句柄无效或未初始化。
+ * @note                     仅提交使能请求，不启动全局时基。
+ */
 Uint16 EPWMOpenLoop_Start(EPWMOpenLoopController *p)
 {
     volatile struct EPWM_REGS *regs = EPWMOpenLoop_GetRegs(p);
@@ -165,7 +187,12 @@ Uint16 EPWMOpenLoop_Start(EPWMOpenLoopController *p)
     return 1U;
 }
 
-/* 封锁 p 对应的输出，保留参数和时基；恢复输出须显式调用 Start。 */
+/**
+ * @brief                    封锁句柄对应的输出。
+ * @param[in,out] p          功率级句柄，包含配置、生效参数和运行状态。
+ * @return                   无。
+ * @note                     保留参数和时基；恢复输出须显式调用 EPWMOpenLoop_Start。
+ */
 void EPWMOpenLoop_Disable(EPWMOpenLoopController *p)
 {
     volatile struct EPWM_REGS *regs = EPWMOpenLoop_GetRegs(p);
@@ -181,7 +208,12 @@ void EPWMOpenLoop_Disable(EPWMOpenLoopController *p)
     p->State.Running = 0U;
 }
 
-/* 在主循环中调用，同步 Trip 停机状态并应用 State.Duty，不会自动解除封锁。 */
+/**
+ * @brief                    应用 State.Duty 并同步 Trip 停机状态。
+ * @param[in,out] p          功率级句柄，包含配置、生效参数和运行状态。
+ * @return                   无。
+ * @note                     在主循环中调用，不会自动解除输出封锁。
+ */
 void EPWMOpenLoop_BackgroundTask(EPWMOpenLoopController *p)
 {
     volatile struct EPWM_REGS *regs = EPWMOpenLoop_GetRegs(p);
@@ -196,11 +228,17 @@ void EPWMOpenLoop_BackgroundTask(EPWMOpenLoopController *p)
         EPWMOpenLoop_Disable(p);
         return;
     }
-    /* 只读取调试给定，避免轮询回写覆盖调试器刚提交的新值。 */
-    EPWMOpenLoop_ApplyDuty(p, p->State.Duty);
+    EPWMOpenLoop_ApplyDuty(p, p->State.Duty);                   // 只读取调试给定，避免轮询回写覆盖调试器刚提交的新值。
 }
 
-/* 设置 p 的在线占空比比例值，例如 0.5f 为 50%；返回 1 成功、0 失败。 */
+/**
+ * @brief                    设置该功率级的在线占空比。
+ * @param[in,out] p          功率级句柄，包含配置、生效参数和运行状态。
+ * @param[in] duty           占空比比例值，例如 0.5f 表示 50%。
+ * @return                   1：更新成功；0：更新失败，保留原输出和给定。
+ * @note                     须满足 0 < duty < 1，且取整后的比较值位于周期内部。
+ * @note                     更新硬件和在线给定，不覆盖 Config.Duty，也不解除输出封锁。
+ */
 Uint16 EPWMOpenLoop_SetDuty(EPWMOpenLoopController *p, float duty)
 {
     // 先校验并提交比较值，无效输入不会覆盖最近一次有效给定。
@@ -208,26 +246,41 @@ Uint16 EPWMOpenLoop_SetDuty(EPWMOpenLoopController *p, float duty)
     {
         return 0U;
     }
-    // 保存在线给定供前台使用；Config.Duty 仍保留为下次初始化的初值。
-    p->State.Duty = duty;
+    p->State.Duty = duty;                                       // 保存在线给定供前台使用；Config.Duty 仍保留为下次初始化的初值。
     return 1U;
 }
 
-/* Boost 的便捷调参接口，返回值与 EPWMOpenLoop_SetDuty 相同。 */
+/**
+ * @brief                    设置 Boost 的在线占空比。
+ * @param[in] duty           占空比比例值，例如 0.5f 表示 50%。
+ * @return                   1：更新成功；0：更新失败。
+ * @note                     保留按通道调用的接口，内部使用同一份句柄和 EPWMOpenLoop_SetDuty 流程。
+ */
 Uint16 EPWM1_SetDuty(float duty)
 {
     // 自动取得 Boost 句柄，调用方不必自行传入对象。
     return EPWMOpenLoop_SetDuty(GetEPWM1OpenLoopHandle(), duty);
 }
 
-/* LLC 的便捷调参接口，返回值与 EPWMOpenLoop_SetDuty 相同。 */
+/**
+ * @brief                    设置 LLC 的在线占空比。
+ * @param[in] duty           占空比比例值，例如 0.5f 表示 50%。
+ * @return                   1：更新成功；0：更新失败。
+ * @note                     内部调用 EPWMOpenLoop_SetDuty，返回值含义相同。
+ */
 Uint16 EPWM2_SetDuty(float duty)
 {
     // 使用同一套校验和更新流程，只作用于 LLC 通道。
     return EPWMOpenLoop_SetDuty(GetEPWM2OpenLoopHandle(), duty);
 }
 
-/* 内部提交函数：更新硬件和 PWM 结果，不回写 State.Duty；返回 1 成功、0 失败。 */
+/**
+ * @brief                    提交比较值并更新 PWM 结果。
+ * @param[in,out] p          功率级句柄，包含配置、生效参数和运行状态。
+ * @param[in] duty           占空比比例值，例如 0.5f 表示 50%。
+ * @return                   1：提交成功；0：句柄、初始化状态或给定无效。
+ * @note                     不回写 State.Duty。
+ */
 static Uint16 EPWMOpenLoop_ApplyDuty(EPWMOpenLoopController *p, float duty)
 {
     Uint16 compare;
@@ -239,11 +292,10 @@ static Uint16 EPWMOpenLoop_ApplyDuty(EPWMOpenLoopController *p, float duty)
     {
         return 0U;
     }
-    /* 给定落在同一计数档位时不重复写寄存器。 */
+    // 给定落在同一计数档位时不重复写寄存器。
     if (compare != p->PWM.Compare)
     {
-        // 写入比较影子寄存器，在底层设定的零点或周期点装载生效。
-        regs->CMPA.half.CMPA = compare;
+        regs->CMPA.half.CMPA = compare;                         // 写入比较影子寄存器，在底层设定的零点或周期点装载生效。
         regs->CMPB = compare;
         p->PWM.Compare = compare;
         p->PWM.Duty = (float)compare / (float)p->PWM.TBPRD;
@@ -251,23 +303,28 @@ static Uint16 EPWMOpenLoop_ApplyDuty(EPWMOpenLoopController *p, float duty)
     return 1U;
 }
 
-/* 占空比转比较计数；成功返回 1 并写入 *compare，失败返回 0 且不修改输出参数。 */
+/**
+ * @brief                    将占空比换算为比较计数。
+ * @param[in] duty           占空比比例值，例如 0.5f 表示 50%。
+ * @param[in] tbprd          增减计数模式的周期计数。
+ * @param[out] compare       换算后的比较计数，仅在成功时写入。
+ * @return                   1：换算成功；0：给定无效，输出参数保持不变。
+ * @note                     成功时写入 *compare；失败时不修改输出参数。
+ */
 static Uint16 DutyToCompare(float duty, Uint16 tbprd, Uint16 *compare)
 {
     Uint16 value;
 
-    /* 不以普通比较事件处理 0%/100%，非法给定保留最近一次有效输出。 */
+    // 不以普通比较事件处理 0%/100%，非法给定保留最近一次有效输出。
     if (!(duty > 0.0f && duty < 1.0f) || tbprd < 2U)
     {
         return 0U;
     }
-    // 先四舍五入，再确认比较计数仍位于周期内部。
-    value = (Uint16)((float)tbprd * duty + 0.5f);
+    value = (Uint16)((float)tbprd * duty + 0.5f);               // 先四舍五入，再确认比较计数仍位于周期内部。
     if (value == 0U || value >= tbprd)
     {
         return 0U;
     }
-    // 仅在全部检查通过后交付换算结果。
-    *compare = value;
+    *compare = value;                                           // 仅在全部检查通过后交付换算结果。
     return 1U;
 }
