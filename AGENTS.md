@@ -1,8 +1,28 @@
 # Repository Guidelines
 
+## 项目目标与当前阶段
+
+- 默认使用中文交流。目标是将本工程改造为 TMS320F28335 的 **Boost + LLC + Inverter 三级开环工程**，目标和待确认信息见 `README.md`。
+- 当前主流程为 ePWM1（Boost）和 ePWM2（LLC）固定占空比开环发波；应用入口为 `APP/epwm_app.c`，不启动 ADC、Timer1 状态机、PI/SMC 或 MPPT。
+- ePWM3/4 的两种开环 SPWM 已接入 `APP/inverter.c`，使用 ePWM3 的 50 kHz 中断更新，等待 5000 次中断后自动启动；所有 ADC SOC 保持关闭。整机联调和完整三级保护尚未完成，不能把代码构建描述为硬件验证。
+- 当前 `.project` 名称为 `dah_openloop_version2`。`dah_boost_template` 是原模板名称，旧构建产物和配置中可能仍有残留。
+
+## 三级开环改造规则
+
+- 修改代码前先阅读现有入口、初始化、控制、PWM、ADC 和中断调用链；优先最小范围修改，保留现有命名和模块结构。
+- 硬件拓扑、ePWM/GPIO 分配、驱动有效电平、频率、死区、调制方式及启停顺序未确认时，应先说明缺失信息，不自行作影响硬件的假设。待确认项集中维护在 `README.md`。
+- 三级开环运行时，输出由给定占空比、频率或调制参数决定，PI/SMC/MPPT 不参与反馈调节；采样可用于观测、启动条件和保护。
+- 原有 PI/SMC/MPPT 功能不作为当前开发目标，未经明确要求不批量删除或重构。
+- 逆变移植依据为 `inverter.md`，参考 ePWM1/ePWM2 必须映射到本工程 ePWM3/ePWM4。模式宏、正弦表格式、初始比较值和 ePWM4 相位须保持一致；未经明确要求不恢复 ADC SOC 触发。
+- 上电初始化期间保持各级功率输出关断。新增功率级时明确各级使能、启动斜坡、停机及故障联动关断；现有 `PWM_Disable()` 仅关断 ePWM1。
+- 修改 PWM、ADC、时钟、同步、Trip-Zone 或中断前确认上下文与用途，记录新增或修改的变量、参数和函数，并评估执行时间。
+- 保留已有注释、文件编码和换行；嵌入式 C 新增注释使用英文。MATLAB 图中的 title、xlabel、ylabel、legend 和其他文本使用英文。
+- 不擅自更换依赖、工具链或工程配置，不手改生成目录，不覆盖用户已有改动，不自动提交、推送或重置 Git。
+- 修改后检查 diff，简要报告涉及文件、行为变化和验证结果；无法编译或进行硬件验证时明确说明。
+
 ## Project Structure & Module Organization
 
-This repository is a Code Composer Studio (CCS) project for the TMS320F28335 boost-converter controller. `main.c` owns system startup and the foreground loop. Application peripherals and control logic live in `APP/` (`adc.c`, `epwm.c`, `mppt.c`, timers, LED, and helper functions), with public declarations in `APP/APP_Libraries/`. Device-support sources, linker command files, assembly startup code, and `IQmath.lib` are under `DSP2833x_Librsries/`. CCS metadata is stored in `.project`, `.cproject`, and `.ccsproject`; the target connection is defined by `targetConfigs/TMS320F28335.ccxml`. Treat `Debug/` as generated build output.
+This repository is a Code Composer Studio (CCS) project being migrated from a TMS320F28335 Boost controller to a Boost + LLC + Inverter open-loop controller. `main.c` calls the application startup and foreground duty updates in `APP/epwm_app.c`. Legacy control logic remains in `APP/function.c` and is not used by the open-loop application; its handle is now named `EPWM1Controller` / `GetEPWM1Handle()`. Peripherals live in `APP/`, with public declarations in `APP/APP_Libraries/`. Device-support sources, linker command files, assembly startup code, and `IQmath.lib` are under `DSP2833x_Librsries/`. CCS metadata is stored in `.project`, `.cproject`, and `.ccsproject`; the target connection is defined by `targetConfigs/TMS320F28335.ccxml`. Treat `Debug/` as generated build output.
 
 ## Build, Test, and Development Commands
 
@@ -12,6 +32,8 @@ This repository is a Code Composer Studio (CCS) project for the TMS320F28335 boo
 
 The project expects TI C2000 Compiler `22.6.1.LTS`. Generated makefiles contain machine-specific absolute paths, so prefer rebuilding through CCS after moving the repository; do not hand-edit files under `Debug/`.
 
+Known build caveat: project metadata references the absent `28335_RAM_lnk.cmd`, while existing Debug build records use `DSP2833x_Librsries/F28335.cmd`. Confirm the intended deployment before changing linker settings. The application now uses `#if EPWM_APP_FLASH_ENABLE`, defaulting to Flash startup. After renaming `boost_app.c` to `epwm_app.c`, regenerate build files through CCS; do not repair stale generated makefiles manually.
+
 ## Coding Style & Naming Conventions
 
 Follow the existing embedded-C style: four-space indentation, braces on the next line for functions, and one hardware responsibility per module. Preserve established names and TI types such as `Uint16`. Public peripheral APIs use module-oriented names (`ADC_Init`, `EPWM1_Init`); internal state should remain `static` where possible. Match each new `APP/foo.c` with `APP/APP_Libraries/foo.h` and an uppercase include guard. Keep register writes localized and pair protected-register access with `EALLOW`/`EDIS`. Avoid broad formatting changes and add new comments in English.
@@ -20,6 +42,8 @@ Follow the existing embedded-C style: four-space indentation, braces on the next
 
 No automated test framework or coverage target is present. At minimum, build without new compiler or linker diagnostics. For control, ADC, PWM, timer, or interrupt changes, load the `.out` file through CCS and document bench checks: target revision, input limits, observed PWM frequency/duty cycle, ADC readings, and trip-zone behavior. Begin testing with PWM output disabled and current-limited power.
 
+For the three-stage conversion, verify each stage's waveform, polarity, dead time, startup and shutdown independently before combined operation; confirm fault shutdown covers every active PWM output. Existing Boost test claims do not establish LLC or Inverter validation. Documentation-only changes require a consistency and diff check, without a firmware build. Software protection calls (`SlowP()` and `ShortOff()`) are currently absent from the active scheduling path; do not describe them as enabled.
+
 ## Commit & Pull Request Guidelines
 
-No Git history is available in this checkout, so use concise imperative commits, for example `Fix EPWM SOCB trigger selection`. Keep commits scoped to one behavior. Pull requests should describe the control or peripheral impact, list changed modules, include build and hardware-test results, and call out modifications to linker, target, register, interrupt, ADC, or PWM configuration. Attach scope captures or CCS screenshots when waveform or timing behavior changes.
+When commits are explicitly requested, use concise imperative messages, for example `Fix EPWM SOCB trigger selection`. Keep commits scoped to one behavior. Pull requests should describe the control or peripheral impact, list changed modules, include build and hardware-test results, and call out modifications to linker, target, register, interrupt, ADC, or PWM configuration. Attach scope captures or CCS screenshots when waveform or timing behavior changes.

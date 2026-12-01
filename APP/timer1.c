@@ -10,8 +10,8 @@
 #include "function.h" // 包含模块化后的头文件
 
 // --- 模块化重构核心 ---
-// 声明在 main.c 中定义的外部 "getter" 函数
-extern BoostController* GetBoostHandle(void);
+// Legacy EPWM1 handle is defined in function.c; this ISR is not enabled by the application.
+extern EPWM1Controller* GetEPWM1Handle(void);
 // ----------------------
 
 #pragma CODE_SECTION(Timer1_IRQn, ".TI.ramfunc")
@@ -56,7 +56,7 @@ void Timer1_Freeze(void)
 interrupt void Timer1_IRQn(void)
 {
 
-    BoostController *p = GetBoostHandle();  // 获取指向主控制器的指针
+    EPWM1Controller *p = GetEPWM1Handle();  // 获取指向主控制器的指针
     EALLOW;
     LED1_TOGGLE;
 //    SlowP(p);

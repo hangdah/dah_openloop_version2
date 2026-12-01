@@ -67,6 +67,7 @@ void EPwm6B_SetCompare(Uint16 val)
 void EPWM1_Init(Uint16 tbprd){
 
     InitEPwm1Gpio();
+    EALLOW;
     //初始化时基模块
     //SETUP SYNC
     EPwm1Regs.TBCTL.bit.SYNCOSEL = TB_SYNC_DISABLE;
@@ -111,17 +112,313 @@ void EPWM1_Init(Uint16 tbprd){
     EPwm1Regs.TZEINT.all = 0;                       // 中断均不使能；
 
     // ePWM产生SOCA信号 (用于波谷采样)
-    EPwm1Regs.ETSEL.bit.SOCAEN = 1;        // 使能 ePWM1 的 SOCA 事件
-    EPwm1Regs.ETSEL.bit.SOCASEL = ET_CTR_ZERO; // <--- BUG修复: 在计数器为0时触发 (波谷)
-    EPwm1Regs.ETPS.bit.SOCAPRD = ET_1ST;     // 每个事件都触发
+    // EPwm1Regs.ETSEL.bit.SOCAEN = 1;        // 使能 ePWM1 的 SOCA 事件
+    // EPwm1Regs.ETSEL.bit.SOCASEL = ET_CTR_ZERO; // <--- BUG修复: 在计数器为0时触发 (波谷)
+    // EPwm1Regs.ETPS.bit.SOCAPRD = ET_1ST;     // 每个事件都触发
 
     // ePWM产生SOCB信号 (用于波峰采样)
-    EPwm1Regs.ETSEL.bit.SOCBEN = 1;        // <--- BUG修复: 使能 ePWM1 的 SOCB 事件 (不是SOCAEN)
-    EPwm1Regs.ETSEL.bit.SOCBSEL = ET_CTR_PRD;  // <--- BUG修复: 在计数器等于周期值时触发 (波峰) (不是SOCASEL)
-    EPwm1Regs.ETPS.bit.SOCBPRD = ET_1ST;     // <--- BUG修复: 设置SOCB的预分频 (不是SOCAPRD)
+    // EPwm1Regs.ETSEL.bit.SOCBEN = 1;        // <--- BUG修复: 使能 ePWM1 的 SOCB 事件 (不是SOCAEN)
+    // EPwm1Regs.ETSEL.bit.SOCBSEL = ET_CTR_PRD;  // <--- BUG修复: 在计数器等于周期值时触发 (波峰) (不是SOCASEL)
+    // EPwm1Regs.ETPS.bit.SOCBPRD = ET_1ST;     // <--- BUG修复: 设置SOCB的预分频 (不是SOCAPRD)
 
     EDIS;
 
+}
+
+void EPWM2_Init(Uint16 tbprd)
+{
+    InitEPwm2Gpio();
+
+    EALLOW;
+
+    // Time base: match the EPWM1 counting and synchronization settings.
+    EPwm2Regs.TBCTL.bit.SYNCOSEL = TB_SYNC_DISABLE;
+    EPwm2Regs.TBCTL.bit.PHSEN = TB_DISABLE;
+    EPwm2Regs.TBPHS.half.TBPHS = 0;
+    EPwm2Regs.TBCTR = 0x0000;
+    EPwm2Regs.TBPRD = tbprd;
+    EPwm2Regs.TBCTL.bit.CTRMODE = TB_COUNT_UPDOWN;
+    EPwm2Regs.TBCTL.bit.HSPCLKDIV = TB_DIV1;
+    EPwm2Regs.TBCTL.bit.CLKDIV = TB_DIV1;
+    EPwm2Regs.TBCTL.bit.PRDLD = TB_SHADOW;
+
+    // Compare: load shadow values at both zero and period.
+    EPwm2Regs.CMPCTL.bit.SHDWAMODE = CC_SHADOW;
+    EPwm2Regs.CMPCTL.bit.SHDWBMODE = CC_SHADOW;
+    EPwm2Regs.CMPCTL.bit.LOADAMODE = CC_CTR_ZERO_PRD;
+    EPwm2Regs.CMPCTL.bit.LOADBMODE = CC_CTR_ZERO_PRD;
+
+    // Action qualifier: match the EPWM1 output actions.
+    EPwm2Regs.AQCTLA.bit.ZRO = AQ_NO_ACTION;
+    EPwm2Regs.AQCTLA.bit.CAU = AQ_CLEAR;
+    EPwm2Regs.AQCTLA.bit.CAD = AQ_SET;
+    EPwm2Regs.AQCTLB.bit.ZRO = AQ_NO_ACTION;
+    EPwm2Regs.AQCTLB.bit.CBU = AQ_CLEAR;
+    EPwm2Regs.AQCTLB.bit.CBD = AQ_SET;
+
+    // Dead band: complementary outputs from A; configure DBRED/DBFED separately.
+    EPwm2Regs.DBCTL.bit.OUT_MODE = DB_FULL_ENABLE;
+    EPwm2Regs.DBCTL.bit.POLSEL = DB_ACTV_HIC;
+    EPwm2Regs.DBCTL.bit.IN_MODE = DBA_ALL;
+
+    // Trip zone: force both outputs low on a one-shot TZ1 event.
+    EPwm2Regs.TZSEL.bit.OSHT1 = TZ_ENABLE;
+    EPwm2Regs.TZCTL.bit.TZA = TZ_FORCE_LO;
+    EPwm2Regs.TZCTL.bit.TZB = TZ_FORCE_LO;
+    EPwm2Regs.TZCLR.all = 0xffff;
+    EPwm2Regs.TZEINT.all = 0;
+
+    // ADC triggers: SOCA at zero and SOCB at period, as in EPWM1.
+    // EPwm2Regs.ETSEL.bit.SOCAEN = 1;
+    // EPwm2Regs.ETSEL.bit.SOCASEL = ET_CTR_ZERO;
+    // EPwm2Regs.ETPS.bit.SOCAPRD = ET_1ST;
+    // EPwm2Regs.ETSEL.bit.SOCBEN = 1;
+    // EPwm2Regs.ETSEL.bit.SOCBSEL = ET_CTR_PRD;
+    // EPwm2Regs.ETPS.bit.SOCBPRD = ET_1ST;
+
+    // Keep power outputs disabled until this module is explicitly enabled.
+    EPwm2Regs.TZFRC.bit.OST = 1;
+
+    EDIS;
+}
+
+void EPWM3_Init(Uint16 tbprd)
+{
+    InitEPwm3Gpio();
+
+    EALLOW;
+
+    // Inverter master: generate a synchronization pulse at counter zero.
+    EPwm3Regs.TBCTL.bit.SYNCOSEL = TB_CTR_ZERO;
+    EPwm3Regs.TBCTL.bit.PHSEN = TB_DISABLE;
+    EPwm3Regs.TBPHS.half.TBPHS = 0;
+    EPwm3Regs.TBCTR = 0x0000;
+    EPwm3Regs.TBPRD = tbprd;
+    EPwm3Regs.TBCTL.bit.CTRMODE = TB_COUNT_UPDOWN;
+    EPwm3Regs.TBCTL.bit.HSPCLKDIV = TB_DIV1;
+    EPwm3Regs.TBCTL.bit.CLKDIV = TB_DIV1;
+    EPwm3Regs.TBCTL.bit.PRDLD = TB_SHADOW;
+
+    // Compare: load shadow values at counter zero.
+    EPwm3Regs.CMPCTL.bit.SHDWAMODE = CC_SHADOW;
+    EPwm3Regs.CMPCTL.bit.SHDWBMODE = CC_SHADOW;
+    EPwm3Regs.CMPCTL.bit.LOADAMODE = CC_CTR_ZERO;
+    EPwm3Regs.CMPCTL.bit.LOADBMODE = CC_CTR_ZERO;
+
+    // Action qualifier: match the EPWM1 output actions.
+    EPwm3Regs.AQCTLA.bit.ZRO = AQ_NO_ACTION;
+    EPwm3Regs.AQCTLA.bit.CAU = AQ_CLEAR;
+    EPwm3Regs.AQCTLA.bit.CAD = AQ_SET;
+    EPwm3Regs.AQCTLB.bit.ZRO = AQ_NO_ACTION;
+    EPwm3Regs.AQCTLB.bit.CBU = AQ_CLEAR;
+    EPwm3Regs.AQCTLB.bit.CBD = AQ_SET;
+
+    // Dead band: complementary outputs from A; configure DBRED/DBFED separately.
+    EPwm3Regs.DBCTL.bit.OUT_MODE = DB_FULL_ENABLE;
+    EPwm3Regs.DBCTL.bit.POLSEL = DB_ACTV_HIC;
+    EPwm3Regs.DBCTL.bit.IN_MODE = DBA_ALL;
+
+    // Trip zone: force both outputs low on a one-shot TZ1 event.
+    EPwm3Regs.TZSEL.bit.OSHT1 = TZ_ENABLE;
+    EPwm3Regs.TZCTL.bit.TZA = TZ_FORCE_LO;
+    EPwm3Regs.TZCTL.bit.TZB = TZ_FORCE_LO;
+    EPwm3Regs.TZCLR.all = 0xffff;
+    EPwm3Regs.TZEINT.all = 0;
+
+    // ADC triggers: SOCA at zero and SOCB at period, as in EPWM1.
+    // EPwm3Regs.ETSEL.bit.SOCAEN = 1;
+    // EPwm3Regs.ETSEL.bit.SOCASEL = ET_CTR_ZERO;
+    // EPwm3Regs.ETPS.bit.SOCAPRD = ET_1ST;
+    // EPwm3Regs.ETSEL.bit.SOCBEN = 1;
+    // EPwm3Regs.ETSEL.bit.SOCBSEL = ET_CTR_PRD;
+    // EPwm3Regs.ETPS.bit.SOCBPRD = ET_1ST;
+
+    // Keep power outputs disabled until this module is explicitly enabled.
+    EPwm3Regs.TZFRC.bit.OST = 1;
+
+    EDIS;
+}
+
+void EPWM4_Init(Uint16 tbprd)
+{
+    InitEPwm4Gpio();
+
+    EALLOW;
+
+    // Inverter slave: receive and pass through the EPWM3 synchronization pulse.
+    EPwm4Regs.TBCTL.bit.SYNCOSEL = TB_SYNC_IN;
+    EPwm4Regs.TBCTL.bit.PHSEN = TB_ENABLE;
+    EPwm4Regs.TBCTR = 0x0000;
+    EPwm4Regs.TBPRD = tbprd;
+    EPwm4Regs.TBCTL.bit.CTRMODE = TB_COUNT_UPDOWN;
+    EPwm4Regs.TBCTL.bit.HSPCLKDIV = TB_DIV1;
+    EPwm4Regs.TBCTL.bit.CLKDIV = TB_DIV1;
+    EPwm4Regs.TBCTL.bit.PRDLD = TB_SHADOW;
+
+#if INVERTER_MODULATION_MODE == INVERTER_MODULATION_UNIPOLAR
+    // Unipolar modulation: use the same carrier phase as EPWM3.
+    EPwm4Regs.TBPHS.half.TBPHS = 0;
+    EPwm4Regs.TBCTL.bit.PHSDIR = TB_UP;
+#elif INVERTER_MODULATION_MODE == INVERTER_MODULATION_UNIPOLAR_DOUBLE_FREQ
+    // Double-frequency unipolar modulation: use the opposite carrier phase.
+    EPwm4Regs.TBPHS.half.TBPHS = tbprd;
+    EPwm4Regs.TBCTL.bit.PHSDIR = TB_DOWN;
+#else
+#error Unsupported INVERTER_MODULATION_MODE
+#endif
+
+    // Compare: load shadow values at counter zero.
+    EPwm4Regs.CMPCTL.bit.SHDWAMODE = CC_SHADOW;
+    EPwm4Regs.CMPCTL.bit.SHDWBMODE = CC_SHADOW;
+    EPwm4Regs.CMPCTL.bit.LOADAMODE = CC_CTR_ZERO;
+    EPwm4Regs.CMPCTL.bit.LOADBMODE = CC_CTR_ZERO;
+
+    // Action qualifier: match the EPWM1 output actions.
+    EPwm4Regs.AQCTLA.bit.ZRO = AQ_NO_ACTION;
+    EPwm4Regs.AQCTLA.bit.CAU = AQ_CLEAR;
+    EPwm4Regs.AQCTLA.bit.CAD = AQ_SET;
+    EPwm4Regs.AQCTLB.bit.ZRO = AQ_NO_ACTION;
+    EPwm4Regs.AQCTLB.bit.CBU = AQ_CLEAR;
+    EPwm4Regs.AQCTLB.bit.CBD = AQ_SET;
+
+    // Dead band: complementary outputs from A; configure DBRED/DBFED separately.
+    EPwm4Regs.DBCTL.bit.OUT_MODE = DB_FULL_ENABLE;
+    EPwm4Regs.DBCTL.bit.POLSEL = DB_ACTV_HIC;
+    EPwm4Regs.DBCTL.bit.IN_MODE = DBA_ALL;
+
+    // Trip zone: force both outputs low on a one-shot TZ1 event.
+    EPwm4Regs.TZSEL.bit.OSHT1 = TZ_ENABLE;
+    EPwm4Regs.TZCTL.bit.TZA = TZ_FORCE_LO;
+    EPwm4Regs.TZCTL.bit.TZB = TZ_FORCE_LO;
+    EPwm4Regs.TZCLR.all = 0xffff;
+    EPwm4Regs.TZEINT.all = 0;
+
+    // ADC triggers: SOCA at zero and SOCB at period, as in EPWM1.
+    // EPwm4Regs.ETSEL.bit.SOCAEN = 1;
+    // EPwm4Regs.ETSEL.bit.SOCASEL = ET_CTR_ZERO;
+    // EPwm4Regs.ETPS.bit.SOCAPRD = ET_1ST;
+    // EPwm4Regs.ETSEL.bit.SOCBEN = 1;
+    // EPwm4Regs.ETSEL.bit.SOCBSEL = ET_CTR_PRD;
+    // EPwm4Regs.ETPS.bit.SOCBPRD = ET_1ST;
+
+    // Keep power outputs disabled until this module is explicitly enabled.
+    EPwm4Regs.TZFRC.bit.OST = 1;
+
+    EDIS;
+}
+
+void EPWM5_Init(Uint16 tbprd)
+{
+    InitEPwm5Gpio();
+
+    EALLOW;
+
+    // Time base: match the EPWM1 counting and synchronization settings.
+    EPwm5Regs.TBCTL.bit.SYNCOSEL = TB_SYNC_DISABLE;
+    EPwm5Regs.TBCTL.bit.PHSEN = TB_DISABLE;
+    EPwm5Regs.TBPHS.half.TBPHS = 0;
+    EPwm5Regs.TBCTR = 0x0000;
+    EPwm5Regs.TBPRD = tbprd;
+    EPwm5Regs.TBCTL.bit.CTRMODE = TB_COUNT_UPDOWN;
+    EPwm5Regs.TBCTL.bit.HSPCLKDIV = TB_DIV1;
+    EPwm5Regs.TBCTL.bit.CLKDIV = TB_DIV1;
+    EPwm5Regs.TBCTL.bit.PRDLD = TB_SHADOW;
+
+    // Compare: load shadow values at both zero and period.
+    EPwm5Regs.CMPCTL.bit.SHDWAMODE = CC_SHADOW;
+    EPwm5Regs.CMPCTL.bit.SHDWBMODE = CC_SHADOW;
+    EPwm5Regs.CMPCTL.bit.LOADAMODE = CC_CTR_ZERO_PRD;
+    EPwm5Regs.CMPCTL.bit.LOADBMODE = CC_CTR_ZERO_PRD;
+
+    // Action qualifier: match the EPWM1 output actions.
+    EPwm5Regs.AQCTLA.bit.ZRO = AQ_NO_ACTION;
+    EPwm5Regs.AQCTLA.bit.CAU = AQ_CLEAR;
+    EPwm5Regs.AQCTLA.bit.CAD = AQ_SET;
+    EPwm5Regs.AQCTLB.bit.ZRO = AQ_NO_ACTION;
+    EPwm5Regs.AQCTLB.bit.CBU = AQ_CLEAR;
+    EPwm5Regs.AQCTLB.bit.CBD = AQ_SET;
+
+    // Dead band: complementary outputs from A; configure DBRED/DBFED separately.
+    EPwm5Regs.DBCTL.bit.OUT_MODE = DB_FULL_ENABLE;
+    EPwm5Regs.DBCTL.bit.POLSEL = DB_ACTV_HIC;
+    EPwm5Regs.DBCTL.bit.IN_MODE = DBA_ALL;
+
+    // Trip zone: force both outputs low on a one-shot TZ1 event.
+    EPwm5Regs.TZSEL.bit.OSHT1 = TZ_ENABLE;
+    EPwm5Regs.TZCTL.bit.TZA = TZ_FORCE_LO;
+    EPwm5Regs.TZCTL.bit.TZB = TZ_FORCE_LO;
+    EPwm5Regs.TZCLR.all = 0xffff;
+    EPwm5Regs.TZEINT.all = 0;
+
+    // ADC triggers: SOCA at zero and SOCB at period, as in EPWM1.
+    // EPwm5Regs.ETSEL.bit.SOCAEN = 1;
+    // EPwm5Regs.ETSEL.bit.SOCASEL = ET_CTR_ZERO;
+    // EPwm5Regs.ETPS.bit.SOCAPRD = ET_1ST;
+    // EPwm5Regs.ETSEL.bit.SOCBEN = 1;
+    // EPwm5Regs.ETSEL.bit.SOCBSEL = ET_CTR_PRD;
+    // EPwm5Regs.ETPS.bit.SOCBPRD = ET_1ST;
+
+    // Keep power outputs disabled until this module is explicitly enabled.
+    EPwm5Regs.TZFRC.bit.OST = 1;
+
+    EDIS;
+}
+
+void EPWM6_Init(Uint16 tbprd)
+{
+    InitEPwm6Gpio();
+
+    EALLOW;
+
+    // Time base: match the EPWM1 counting and synchronization settings.
+    EPwm6Regs.TBCTL.bit.SYNCOSEL = TB_SYNC_DISABLE;
+    EPwm6Regs.TBCTL.bit.PHSEN = TB_DISABLE;
+    EPwm6Regs.TBPHS.half.TBPHS = 0;
+    EPwm6Regs.TBCTR = 0x0000;
+    EPwm6Regs.TBPRD = tbprd;
+    EPwm6Regs.TBCTL.bit.CTRMODE = TB_COUNT_UPDOWN;
+    EPwm6Regs.TBCTL.bit.HSPCLKDIV = TB_DIV1;
+    EPwm6Regs.TBCTL.bit.CLKDIV = TB_DIV1;
+    EPwm6Regs.TBCTL.bit.PRDLD = TB_SHADOW;
+
+    // Compare: load shadow values at both zero and period.
+    EPwm6Regs.CMPCTL.bit.SHDWAMODE = CC_SHADOW;
+    EPwm6Regs.CMPCTL.bit.SHDWBMODE = CC_SHADOW;
+    EPwm6Regs.CMPCTL.bit.LOADAMODE = CC_CTR_ZERO_PRD;
+    EPwm6Regs.CMPCTL.bit.LOADBMODE = CC_CTR_ZERO_PRD;
+
+    // Action qualifier: match the EPWM1 output actions.
+    EPwm6Regs.AQCTLA.bit.ZRO = AQ_NO_ACTION;
+    EPwm6Regs.AQCTLA.bit.CAU = AQ_CLEAR;
+    EPwm6Regs.AQCTLA.bit.CAD = AQ_SET;
+    EPwm6Regs.AQCTLB.bit.ZRO = AQ_NO_ACTION;
+    EPwm6Regs.AQCTLB.bit.CBU = AQ_CLEAR;
+    EPwm6Regs.AQCTLB.bit.CBD = AQ_SET;
+
+    // Dead band: complementary outputs from A; configure DBRED/DBFED separately.
+    EPwm6Regs.DBCTL.bit.OUT_MODE = DB_FULL_ENABLE;
+    EPwm6Regs.DBCTL.bit.POLSEL = DB_ACTV_HIC;
+    EPwm6Regs.DBCTL.bit.IN_MODE = DBA_ALL;
+
+    // Trip zone: force both outputs low on a one-shot TZ1 event.
+    EPwm6Regs.TZSEL.bit.OSHT1 = TZ_ENABLE;
+    EPwm6Regs.TZCTL.bit.TZA = TZ_FORCE_LO;
+    EPwm6Regs.TZCTL.bit.TZB = TZ_FORCE_LO;
+    EPwm6Regs.TZCLR.all = 0xffff;
+    EPwm6Regs.TZEINT.all = 0;
+
+    // ADC triggers: SOCA at zero and SOCB at period, as in EPWM1.
+    // EPwm6Regs.ETSEL.bit.SOCAEN = 1;
+    // EPwm6Regs.ETSEL.bit.SOCASEL = ET_CTR_ZERO;
+    // EPwm6Regs.ETPS.bit.SOCAPRD = ET_1ST;
+    // EPwm6Regs.ETSEL.bit.SOCBEN = 1;
+    // EPwm6Regs.ETSEL.bit.SOCBSEL = ET_CTR_PRD;
+    // EPwm6Regs.ETPS.bit.SOCBPRD = ET_1ST;
+
+    // Keep power outputs disabled until this module is explicitly enabled.
+    EPwm6Regs.TZFRC.bit.OST = 1;
+
+    EDIS;
 }
 
 interrupt void epwm1_isr(void){

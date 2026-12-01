@@ -1,18 +1,18 @@
 /**
  * @file    main.c
- * @brief   Boost application entry point
+ * @brief   Open-loop application entry point for EPWM1 through EPWM4
  * @author  dah
  */
 
-#include "boost_app.h"
+#include "epwm_app.h"
 
 void main(void)
 {
-    BoostApp_Init();
-    BoostScheduler_Start();
+    EPWMApp_Init();
+    EPWMApp_Start();
 
     for (;;)
     {
-        BoostApp_BackgroundTask();
+        EPWMApp_BackgroundTask();
     }
 }

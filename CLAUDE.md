@@ -2,47 +2,70 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+默认使用中文交流，遵循 `AGENTS.md` 的开发约束。项目目标、待确认硬件信息和验收顺序以 `README.md` 为统一入口；本文件补充代码导航和实施注意事项。
+
 ## 项目概述
 
-TI C2000 (TMS320F28335) 微逆变器 Boost 升压变换器控制程序**模板**（`dah_boost_template`）。CCS 12.8.0 工程，TI CGT 22.6.1.LTS，COFF 格式，FPU32 硬件浮点。
+TI C2000 (TMS320F28335) **Boost + LLC + Inverter 三级开环工程**（`dah_openloop_version2`），由原 Boost 模板 `dah_boost_template` 改造。CCS 12.8.0，TI CGT 22.6.1.LTS，COFF 格式，FPU32 硬件浮点。
+
+**当前主流程为三级开环发波。** `main.c -> EPWMApp_Init() -> EPWMApp_Start()` 初始化全部四路 ePWM；ePWM1（Boost）和 ePWM2（LLC）直接启动，ePWM3/4（Inverter）等待约 100 ms 后自动启动查表 SPWM。前台循环调用 `EPWMApp_BackgroundTask()` 更新 ePWM1/2 占空比并处理逆变启动；不启动 ADC、Timer、PI/SMC 或旧状态机。
+
+- 默认给定：ePWM1 为 160 kHz、ePWM2 为 300 kHz，两路均为 50% 占空比和 100 ns 双沿死区。
+- 默认配置在 `APP/epwm_app.c` 的 `EPWM1_Config` / `EPWM2_Config`；运行时通过 `EPWM1_Duty` / `EPWM2_Duty` 或对应的 `SetDuty()` 接口调整占空比。
+- 逆变移植依据为 `inverter.md`，实现为 `APP/inverter.c` / `inverter.h`。ePWM3/4 为 50 kHz，正弦 50 Hz、1000 点、M=0.78，死区分别沿用 0.3 μs / 5 μs。
+- ePWM3 零点中断 `Inverter_EPWM3_ISR()` 作为 50 kHz 更新节拍；累计 5000 次后由 `Inverter_BackgroundTask()` 解封逆变输出。所有 SOCA/SOCB 保持禁用，不复制文档中的 ADC 触发链路。
+- 普通单极性模式用 ePWM4 的 `AQCSFRC.CSFA` 明确建立固定桥臂电平，零点影子装载；不能将 TBPRD+1 比较值等同于主动置高。倍频模式清除 AQ 强制。
+- `Inverter_Disable()` 封锁 ePWM3/4 并取消自动启动；运行中检测到任一路 OST 则保持逆变关断。此逻辑不代表外部 TZ1 引脚已验证或完整三级保护已完成。
+- `boost_app.c/.h` 已更名为 `epwm_app.c/.h`。原模板算法保留，其句柄更名为 `EPWM1Controller` / `GetEPWM1Handle()`，定义在 `function.c`；当前主流程不使用该句柄。
+
+## 三级开环实施约束
+
+- ePWM1/2 独立开环输出，ePWM3/4 使用 `INVERTER_MODULATION_MODE` 选择两种配套 SPWM 模式；参考文档的 ePWM1/2 不得覆盖本工程的 Boost/LLC 配置。
+- 三级运行目标为开环给定，PI/SMC/MPPT 不参与反馈调节；保留采样观测、启动条件判断和故障保护能力。
+- 编写驱动前，先确认 `README.md` 中列出的桥型、资源分配、有效电平、频率、死区、调制方式、启停条件和故障输入，不自行指定新增功率级参数。
+- 沿用 `main.c -> APP/epwm_app.c` 的入口结构，两路参数和使能操作使用 ePWM 命名。
+- 现有 `PWM_Enable()` / `PWM_Disable()` 仅控制 ePWM1。新增 LLC/Inverter 时必须覆盖各级输出的初始化关断、正常启停和故障联动关断。
+- 按“资源与参数确认 → 各级无功率波形检查 → 分级低压限流实验 → 整机联调”推进，更新文档时分别记录已实现和已验证内容。
+- 不擅自删除历史控制算法、升级工具链或修复无关代码；已有源码问题先记录在文档中，后续按任务范围处理。
 
 ## 构建与调试
 
-- **IDE**: Code Composer Studio 12.8.0，打开 `.ccsproject` 即可导入工程
-- **CCS 项目名**: `dah_boost_template`（见 `.project`）。注意 `.launches/dah_boost_v5_for_double_direction.launch` 是旧工程遗留的启动配置，名称不代表本工程
+- **IDE**: Code Composer Studio 12.8.0，通过 **File > Import > CCS Projects** 导入仓库
+- **CCS 项目名**: `dah_openloop_version2`（见当前 `.project`）。旧模板名和旧启动配置不代表当前工程名称
 - **编译器**: TI C2000 CGT 22.6.1.LTS (`D:/apps/ccstudio/ccs/tools/compiler/ti-cgt-c2000_22.6.1.LTS`)
-- **输出**: `Debug/dah_boost_template.out`
+- **输出**: CCS 重新生成构建文件后应为 `Debug/dah_openloop_version2.out`（`${ProjName}.out`）；旧产物可能仍使用 `dah_boost_template` 名称
 - **调试器**: XDS100v1 USB JTAG (`targetConfigs/TMS320F28335.ccxml`，注意是 v1 不是 v2)
-- **构建**: CCS IDE 中点 Build，或命令行在 `Debug/` 目录下执行 `make`（依赖 CCS 生成的 makefile）
+- **构建**: CCS 中执行 **Project > Build Project**，或在 CCS 编译环境中执行 `gmake -C Debug all`（依赖 CCS 生成的 makefile，不手动修改生成文件）
 
 ### ⚠️ 链接配置当前不一致（重要）
 
 - `.cproject` / `.ccsproject` 声明 `LINKER_COMMAND_FILE=28335_RAM_lnk.cmd`（RAM 调试），但**该文件不存在于工程中**
-- 现有构建产物（`Debug/makefile` + `Debug/dah_boost_template.map`，构建于 2026-07-11）实际链接的是 `DSP2833x_Librsries/F28335.cmd`（Flash）+ `DSP2833x_Librsries/DSP2833x_Headers_nonBIOS.cmd` + `IQmath.lib`；map 显示 `.TI.ramfunc` 装载于 FLASHD(0x320000)、运行于 RAML0，`.text` 在 FLASHA，入口 0x3388ee → **最后一次实际构建是 Flash 部署**
-- `_FLASHOK` 已在 `function.h:18` 定义为 `1`，`main.c` 中的 ramfunc memcpy 生效（与 Flash 链接一致）
-- **后果**: 现在直接重新 Build 会按 `.cproject` 引用缺失的 `28335_RAM_lnk.cmd`，链接会失败。动手改代码前先定方案：
+- 现有 `Debug/makefile` 使用 `DSP2833x_Librsries/F28335.cmd`（Flash）和 `DSP2833x_Librsries/DSP2833x_Headers_nonBIOS.cmd`；旧产物不代表当前源码构建结果
+- 应用 Flash 初始化由 `epwm_app.h` 中的 `EPWM_APP_FLASH_ENABLE` 控制，默认 `1`；ramfunc 复制和 `InitFlash()` 位于 `APP/epwm_app.c` 的 `MCU_Init()`
+- **构建风险**: 重新生成构建文件后，可能因缺失的 `28335_RAM_lnk.cmd` 链接失败。需要修改构建配置时先确认部署方案，本次只记录：
   - **Flash 部署**（与现有产物一致）：把工程链接器设置改为 `DSP2833x_Librsries/F28335.cmd`
-  - **RAM 调试**：恢复/补齐 `28335_RAM_lnk.cmd`，并把 `_FLASHOK` 置 0
+  - **RAM 调试**：补齐匹配的 RAM 链接文件，并将 `EPWM_APP_FLASH_ENABLE` 设为 `0`
 - `DSP2833x_Headers_nonBIOS.cmd`（外设寄存器映射）两种方式都必须留在链接列表内
+- 应用文件更名后，在 CCS 中刷新工程并重新生成构建文件，不手改旧 makefile。
 
 ## 代码架构
 
-### 核心设计模式：句柄架构 (Handle-based Architecture)
+### 原模板句柄架构（当前主流程不使用）
 
-全部控制状态封装在 `BoostController` 结构体（`APP/APP_Libraries/function.h:143-149`），包含四个子结构：
+以下原模板控制与中断记录仅供后续参考，当前主流程不调用。原控制状态封装在 `EPWM1Controller` 结构体（`APP/APP_Libraries/function.h`），包含四个子结构：
 
 | 子结构 | 用途 |
 |--------|------|
-| `BoostFlags` | 状态机状态(`StateM`)、故障标志(`Error`)、控制标志 |
+| `Flags` | 状态机状态(`StateM`)、故障标志(`Error`)、控制标志 |
 | `PwmValues` | PWM 频率/占空比/TBPRD/死区参数 |
 | `AdcValues` | 采样值：`IL`(电感电流)、`Vout`(输出电压)、`Vin`(输入电压)、`Iout`(输出电流) + 标定系数 |
-| `ControlValues` | 控制信号：`V_Loop`/`I_Loop` (`PIController`)、`I_SMC_Loop` (`SMController`)、`V_Ref`/`I_Ref`/`u`、占空比限幅 |
+| `ControlValues` | 控制信号：`V_Loop`/`I_Loop` (`PIController`)、`I_SMC_Loop`/`V_SMC_Loop` (`SMController`)、`V_Ref`/`I_Ref`/`u`、占空比限幅 |
 
-`APP/boost_app.c` 中定义全局静态实例 `boost_converter`，通过 `GetBoostHandle()` getter 供各中断服务函数访问（adc.c, timer0.c, timer1.c）。
+`APP/function.c` 中定义静态实例 `epwm1_controller`，通过 `GetEPWM1Handle()` 供旧中断服务函数访问（adc.c, timer0.c, timer1.c）；这些中断不由当前应用初始化或使能。
 
 ### 控制策略
 
-**控制模式选择**（枚举定义于 `function.h:41-54`，当前值在 `Control_Init()` 中设置，`APP/function.c:171`）:
+**现有 Boost 控制模式选择**（枚举定义于 `function.h`，当前值在 `APP/function.c` 的 `Control_Init()` 中设置）:
 
 | 模式 | 枚举值 | `CtrlMode` | 说明 |
 |------|--------|-----------|------|
@@ -54,7 +77,7 @@ TI C2000 (TMS320F28335) 微逆变器 Boost 升压变换器控制程序**模板**
 - `INNER_LOOP_PI` = 0（当前默认）：增量式 PI
 - `INNER_LOOP_SMC` = 1：滑模控制（已实现，未激活）
 
-切换方式：修改 `Control_Init()` 中 `p->flag.CtrlMode` 和 `p->flag.InnerLoopMode` 的赋值。
+现有模式选择位于 `Control_Init()` 的 `CtrlMode`、`InnerLoopMode` 和 `OuterLoopMode`。将 Boost 切到 `CTRL_MODE_OPEN_LOOP` 只改变单级 Boost 控制，不能直接获得三级开环功能。
 
 **双闭环 PI 控制**（外环电压，内环电流）:
 - `PI_ComputeIncremental_AntiWindup()`: 通用增量式 PI + 抗积分饱和（仅当输出未饱和时才更新积分累加器），电压外环和电流内环共用
@@ -63,31 +86,25 @@ TI C2000 (TMS320F28335) 微逆变器 Boost 升压变换器控制程序**模板**
 - 每个 PI 环的参数和状态封装在 `PIController` 结构体中（`ctr.V_Loop` / `ctr.I_Loop`）
 - `PWM_Update()`: 将 `u` 写入 `EPwm1Regs.CMPA.half.CMPA`（CMPA = TBPRD × duty）
 
-**SMC 滑模控制器**（已实现，定义于 `SMController` 结构体）:
-- 控制律: `D = D_eq + K * sat(S / Phi)`
-- `D_eq = 1 - Vin/Vout`（Boost 稳态等效控制；Vout < 0.5V 时置 0 防除零），`S = IL_ref - IL`（滑模面=电流误差）
-- `sat()` 为边界层饱和函数，在 ±Phi 范围内线性，范围外硬切换，消除抖振
-- 参数: `K=0.05`, `Phi=0.5`, 输出限幅 [0.1, 0.7]
-- 关键函数: `SMC_Init()` / `SMC_Reset()` / `SMC_Compute()`（均位于 `APP/function.c`）
-- 注意: Vin 当前恒为 0（未采样，见 ADC 通道映射），SMC 需要 Vin 传感器接入才能正确计算 D_eq
+**SMC 滑模控制器**：现有代码包含电流内环和电压外环实现，入口为 `APP/function.c` 中的 `SMC_Init()`、`SMC_Reset()`、`SMC_Compute()` 等函数。尚未进行硬件验证，本次三级开环目标不使用这些算法。
 
 **双点采样** (ePWM 触发 ADC):
 - 谷值采样: SEQ1, SOCA 在 TBCTR=0 触发 → `Process_Valley_Samples()`（读 RESULT0-3）
 - 峰值采样: SEQ2, SOCB 在 TBCTR=PRD 触发 → `Process_Peak_Samples()`（读 RESULT4-7）
 - **两个 SEQ 中断都会完整执行 采样 → `Control_Loop_Compute()` → `PWM_Update()`**，即每个 PWM 周期快速环跑 2 次
 - ADC 结果经 IIR 低通滤波 (`IIR_ALPHA=0.001f`) 和线性标定转为物理量（物理量 = Gain × ADC电压 + Offset）
-- 同步采样模式 (`SMODE_SEL=1`)：每个 CONV 同时采 A/B 两路，A 路结果 → RESULTn，B 路结果 → RESULTn+4
+- 当前设置 `SMODE_SEL=1`。结果寄存器与物理 ADC 引脚的对应关系需结合 `APP/adc.c` 的通道配置、器件手册和实际接线确认，不沿用旧文档的映射结论。
 
-**ADC 通道映射** (同步采样，SEQ1 与 SEQ2 通道选择相同):
+**采样处理函数的软件解释**（不等同于已确认的硬件通道映射）：
 
-| 转换位 | 通道 (同步对) | 物理量 | ADCRESULT | 状态 |
-|--------|--------------|--------|-----------|------|
-| CONV00/04 | A0 / B0 | IL (电感电流) | RESULT0/4 | **已使用**（谷值读 RESULT0，峰值读 RESULT4） |
-| CONV01/05 | A1 / B1 | Vout (输出电压) | RESULT1/5 | **已使用** |
-| CONV02/06 | A0 / B0 | (同 IL，冗余) | RESULT2/6 | 已读取、已滤波，但未使用 |
-| CONV03/07 | A1 / B1 | (同 Vout，冗余) | RESULT3/7 | 已读取、已滤波，但未使用 |
+| 谷值路径 | 峰值路径 | 软件物理量 |
+| --- | --- | --- |
+| RESULT0 | RESULT4 | IL（电感电流） |
+| RESULT1 | RESULT5 | Vout（输出电压） |
+| RESULT2 | RESULT6 | Vin（输入电压） |
+| RESULT3 | RESULT7 | Iout（输出电流） |
 
-`Vin` 和 `Iout` 在采样函数中被赋值为 `0.0f`，标定系数也为 0 — **这两个传感器尚未接入**。注意：`Iout` 恒为 0 使 `ShortOff()` 短路保护永远无法触发。
+`Vin` 和 `Iout` 当前均从 ADC 结果计算，标定系数非零；是否正确对应实际传感器仍需硬件验证。`Process_Peak_Samples()` 的 `Iout` 使用 `Vout_Gain/Vout_Offset`，与谷值路径的电流标定不一致；本次仅记录，未修改源码。
 
 ### 中断系统架构
 
@@ -99,7 +116,7 @@ TI C2000 (TMS320F28335) 微逆变器 Boost 升压变换器控制程序**模板**
 
 中断优先级: ADC (CPU INT1) > Timer1 (CPU INT13)
 
-**重要**: Timer1 ISR (`APP/timer1.c:67`) 中 `SlowP(p)` 被注释掉了，当前仅执行 `State_M(p)`。软件保护 OCP/OVP/UVP **未在中断中周期检测**（`SwOCP`/`SwOVP`/`SwUVP` 只被 `SlowP` 调用）。如需启用周期性软件保护，取消 `timer1.c:67` 的注释。
+**重要**: Timer1 ISR 中 `SlowP(p)` 被注释，当前执行 `State_M(p)`，软件保护 OCP/OVP/UVP 未周期检测。后续接入保护前需确认采样、阈值、延时和全级关断路径，不能仅取消注释就视为完成保护。
 
 ### 状态机
 
@@ -111,9 +128,11 @@ Init → Wait(1.5s延时) → Rise(参考斜坡) → Run(正常运行) → Err(�
 
 - **Init**: 清除故障标志，转 Wait
 - **Wait**: 延时约 1.5s（300 次 × 5ms Timer1），等待电源稳定，转 Rise
-- **Rise**: 按 `CtrlMode` 斜坡——双环 `V_Ref` 0→24V（步长 0.1V/5ms）；单环 `I_Ref` 0.6→2.4A；开环 `u` 0.1→0.3。首次进入时复位 PI/SMC 并使能 PWM，斜坡完成后转 Run
+- **Rise**: 按 `CtrlMode` 斜坡——双环 `V_Ref` 12→24V（步长 0.24V/5ms）；单环 `I_Ref` 0.6→2.0A（步长 0.02A/5ms）；开环 `u` 0.1→0.5（步长 0.005/5ms）。首次进入时复位 PI/SMC 并使能 ePWM1，斜坡完成后转 Run
 - **Run**: 正常运行，快速 PI 环在 ADC 中断中持续运行（当前 ISR 中无慢速保护）
 - **Err**: 关闭 PWM，锁死（需复位恢复）
+
+当前等待结束后会自动进入 `Rise`，约 1.5s 等待不构成人工使能互锁。未来三级启动条件与次序需单独确认。
 
 ### 保护功能
 
@@ -122,7 +141,7 @@ Init → Wait(1.5s延时) → Rise(参考斜坡) → Run(正常运行) → Err(�
 | 软件 OCP | IL > 15A (Run态) | 100 次 (500ms) | `SwOCP()` via `SlowP()` |
 | 软件 OVP | Vout > 150V | 20 次 (100ms) | `SwOVP()` via `SlowP()` |
 | 软件 UVP | Vout < 25V (Run态) | 100 次 (500ms) | `SwUVP()` via `SlowP()` |
-| 输出短路 | Iout > 15A && Vout < 7.5V | 立即 | `ShortOff()`（依赖 Iout 采样，当前无法触发） |
+| 输出短路 | Iout > 15A && Vout < 7.5V | 立即 | `ShortOff()`（当前未接入调度，采样标定待核对） |
 | 硬件 TZ | TZ1 引脚 + 软件 `TZFRC.OST` | 单次触发 | ePWM 硬件关断 (TZ_FORCE_LO) |
 
 ⚠️ `SlowP()` 和 `ShortOff()` 当前都**未被任何中断调用** → 软件保护实际不生效，目前仅靠硬件 TZ1。
@@ -132,9 +151,9 @@ Init → Wait(1.5s延时) → Rise(参考斜坡) → Run(正常运行) → Err(�
 
 - **MPPT** (`APP/mppt.c` + `mppt.h`): 扰动观察法 (P&O) 数据结构和函数，**未集成**到 Boost 控制环路
 - **exit** (`APP/exit.c`): XINT1 外部中断/按键初始化（GPIO12），main.c 未调用
-- **LED** (`APP/led.c` + `led.h`): GPIO64-68 (LED5-1) 与 GPIO10-11 (LED6-7)；Timer1 ISR 中 LED1 每 5ms 翻转，采样函数中 LED2 翻转
+- **LED** (`APP/led.c` + `led.h`): GPIO64-68 (LED5-1) 与 GPIO10-11 (LED6-7)；Timer1 ISR 中 LED1 每 5ms 翻转，SCI 发送完成后翻转 LED6
 
-### 关键参数速查
+### 原模板关键参数速查（非当前开环默认值）
 
 - CPU 频率: 150MHz；PWM 频率: 20kHz（TBPRD = 150e6/(2×20e3) = 3750，增减计数模式）
 - 目标电压 V_TARGET: 24V；占空比范围: [0.1, 0.7]
@@ -147,25 +166,23 @@ Init → Wait(1.5s延时) → Rise(参考斜坡) → Run(正常运行) → Err(�
 
 ```
 main.c
- └── boost_app.h → 应用初始化、调度启动和后台任务
+ └── epwm_app.h → 应用初始化、发波启动和占空比调参接口
 
-boost_app.c
- ├── function.h → BoostController 定义和控制初始化
- ├── adc.h      → ADC_Init(), adc_isr()
- ├── timer1.h   → Timer1_Init(), Timer1_Start()
- ├── epwm.h     → EPWM1_Init() 和时基控制
- ├── led.h      → LED_Init()
- ├── dac.h      → DAC 调试初始化和后台服务
- └── sci.h      → SCI-A初始化和后台轮询通信
+epwm_app.c
+ ├── epwm_app.h → 两路开环配置和调参变量
+ ├── inverter.h → 逆变初始化、前台启动和 ePWM3 中断
+ └── epwm.h     → EPWM1_Init()、EPWM2_Init()、比较值设置和时基控制
 
-adc.c / timer0.c / timer1.c  → 通过 GetBoostHandle() 获取 BoostController 指针
-function.c → 所有控制核心逻辑 (PI/SMC/保护/状态机/PWM更新)
+inverter.c → 正弦表、EPWM3_Init() / EPWM4_Init()、逆变延时启动及开环更新
+
+adc.c / timer0.c / timer1.c  → 通过 GetEPWM1Handle() 获取 EPWM1Controller 指针（未启用）
+function.c → 保留的原控制逻辑 (PI/SMC/保护/状态机/PWM更新)，不参与当前主流程
 exit.c     → XINT1 外部中断 (未使用)
 ```
 
 ### 编码注意事项
 
-- 时间关键函数使用 `#pragma CODE_SECTION(func, ".TI.ramfunc")` 放置到 RAM 运行（Flash 构建时由 boost_app.c 的 memcpy 从 FLASHD 拷贝到 RAML0）
+- 时间关键函数使用 `#pragma CODE_SECTION(func, ".TI.ramfunc")` 放置到 RAM 运行（Flash 构建时由 epwm_app.c 的 memcpy 从 FLASHD 拷贝到 RAML0）
 - 寄存器访问需 `EALLOW`/`EDIS` 保护
 - ADC 结果低 4 位为无效位，需 `>> 4` 右移获取 12 位值
 - COFF 格式（非 ELF），`.cproject` 中 `OUTPUT_FORMAT=COFF`

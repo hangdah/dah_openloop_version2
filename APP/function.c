@@ -9,11 +9,19 @@
  * | 该文件实现了Boost变换器的核心控制逻辑。
  * | 它包含初始化程序、ADC采样处理、级联双闭环PI控制器、PWM占空比更新、用于系统操作的
  * | 综合状态机，以及基于软件的保护机制。整个模块被设计为自包含的，并围绕一个中央数据
- * | 结构（句柄）`BoostController` 进行操作，以促进代码的可重用性和封装性。
+ * | 结构（句柄）`EPWM1Controller` 进行操作，以促进代码的可重用性和封装性。
  * =================================================================================================
  */
 
 #include "function.h"
+
+// Legacy control state; not used by the open-loop application.
+static EPWM1Controller epwm1_controller;
+
+EPWM1Controller *GetEPWM1Handle(void)
+{
+    return &epwm1_controller;
+}
 
 // Rise状态下各控制模式的软启动参数
 #define RISE_V_REF_START    12.0f    // 双环模式电压参考初值
@@ -34,19 +42,19 @@
  * 这些函数被声明为 'static'，意味着它们仅在当前源文件(function.c)内部可见和可调用。
  * 这是封装的关键原则，它向其他模块隐藏了实现细节，并防止了意外的外部调用。
  */
-static void StateMInit(BoostController *p);
-static void StateMWait(BoostController *p);
-static void StateMRise(BoostController *p);
-static void StateMControlConfigError(BoostController *p);
+static void StateMInit(EPWM1Controller *p);
+static void StateMWait(EPWM1Controller *p);
+static void StateMRise(EPWM1Controller *p);
+static void StateMControlConfigError(EPWM1Controller *p);
 static Uint16 StateMRiseRampToTarget(float *value, float target, float step);
-static Uint16 StateMRiseEnter(BoostController *p);
-static Uint16 StateMRiseUpdate(BoostController *p, Uint16 rampEnabled);
-static void StateMRun(BoostController *p);
-static void StateMErr(BoostController *p);
-static void SwOCP(BoostController *p);
-static void SwOVP(BoostController *p);
-static void SwUVP(BoostController *p);
-static void ValInit(BoostController *p);
+static Uint16 StateMRiseEnter(EPWM1Controller *p);
+static Uint16 StateMRiseUpdate(EPWM1Controller *p, Uint16 rampEnabled);
+static void StateMRun(EPWM1Controller *p);
+static void StateMErr(EPWM1Controller *p);
+static void SwOCP(EPWM1Controller *p);
+static void SwOVP(EPWM1Controller *p);
+static void SwUVP(EPWM1Controller *p);
+static void ValInit(EPWM1Controller *p);
 static inline float SMC_sat(float x);
 static inline float SMC_Clamp(float value, float minValue, float maxValue);
 static float VoltageSMC_Compute(SMController *smc,
@@ -149,7 +157,7 @@ float PI_ComputeIncremental_AntiWindup(PIController *pi, float ref, float fbk)
  *            乘法运算，来优化实时性能。它还为控制器设置了默认的参考值和操作限幅（最大/最小占空比）。
  * @param[inout] p  指向主Boost控制器结构体的指针。其 `ctr` 成员将被此函数填充。
  */
-void PI_Init(BoostController *p)
+void PI_Init(EPWM1Controller *p)
 {
     // 电流内环参数
     p->ctr.I_Loop.Ki       = 1143478.4318f / p->pwm.TBPRD;
@@ -184,7 +192,7 @@ void PI_Init(BoostController *p)
  *            所有控制相关的配置集中在此函数中，main.c 只需调用此函数。
  * @param[inout] p  指向主Boost控制器结构体的指针。
  */
-void Control_Init(BoostController *p)
+void Control_Init(EPWM1Controller *p)
 {
     // 电流内环模式: INNER_LOOP_PI 或 INNER_LOOP_SMC
     p->flag.InnerLoopMode = INNER_LOOP_PI;
@@ -254,7 +262,7 @@ static inline float SMC_Clamp(float value, float minValue, float maxValue)
  *            Phi值越大抖振越小但稳态误差越大。
  * @param[inout] p  指向主Boost控制器结构体的指针。
  */
-void SMC_Init(BoostController *p)
+void SMC_Init(EPWM1Controller *p)
 {
     // 电流内环SMC：输出Duty，保持现有参数
     p->ctr.I_SMC_Loop.K       = 0.05f;           // 切换增益: ±5%占空比调节能力
@@ -432,7 +440,7 @@ static float VoltageSMC_Compute(SMController *smc,
  *            此函数还直接配置ePWM1模块的硬件死区寄存器。
  * @param[inout] p  指向主Boost控制器结构体的指针。其 `pwm` 成员将被此函数填充。
  */
-void PWM_Values_Init(BoostController *p)
+void PWM_Values_Init(EPWM1Controller *p)
 {
     p->pwm.CPU_Freq = 150000000.0f;
     p->pwm.PWM_Freq = 20000.0f;
@@ -459,7 +467,7 @@ void PWM_Values_Init(BoostController *p)
  * @param[in] p  指向主Boost控制器结构体的指针。
  * @return    (float) 计算出的ePWM1时基周期寄存器(TBPRD)的值。
  */
-float Get_TBPRD(BoostController *p)
+float Get_TBPRD(EPWM1Controller *p)
 {
     return p->pwm.TBPRD;
 }
@@ -476,7 +484,7 @@ float Get_TBPRD(BoostController *p)
  * @note      `static` 静态滤波器状态变量确保了每次调用之间的滤波连续性。
  */
 #pragma CODE_SECTION(Process_Valley_Samples, ".TI.ramfunc")
-void Process_Valley_Samples(BoostController *p)
+void Process_Valley_Samples(EPWM1Controller *p)
 {
     // 定义静态IIR滤波器状态变量
     static float TempIL_ = 0.0f;
@@ -519,7 +527,7 @@ void Process_Valley_Samples(BoostController *p)
  * @param[inout] p  指向主Boost控制器结构体的指针。其 `adc` 成员将被更新。
  */
 #pragma CODE_SECTION(Process_Peak_Samples, ".TI.ramfunc")
-void Process_Peak_Samples(BoostController *p)
+void Process_Peak_Samples(EPWM1Controller *p)
 {
     // 定义静态IIR滤波器状态变量
     static float TempIL_ = 0.0f;
@@ -563,7 +571,7 @@ void Process_Peak_Samples(BoostController *p)
  * @param[inout] p  指向主Boost控制器结构体的指针。
  */
 #pragma CODE_SECTION(Adc_Sample_Process, ".TI.ramfunc")
-void Adc_Sample_Process(BoostController *p)
+void Adc_Sample_Process(EPWM1Controller *p)
 {
     // 此函数可以作为一个包装器或别名。
     // 假设波谷采样是快速控制环路的主采样点。
@@ -583,7 +591,7 @@ void Adc_Sample_Process(BoostController *p)
  * @param[inout] p  指向主Boost控制器结构体的指针。
  */
 #pragma CODE_SECTION(Control_Loop_Compute, ".TI.ramfunc")
-void Control_Loop_Compute(BoostController *p)
+void Control_Loop_Compute(EPWM1Controller *p)
 {
     switch (p->flag.CtrlMode)
     {
@@ -646,7 +654,7 @@ void Control_Loop_Compute(BoostController *p)
  * @param[inout] p  指向主Boost控制器结构体的指针。
  */
 #pragma CODE_SECTION(PWM_Update, ".TI.ramfunc")
-void PWM_Update(BoostController *p)
+void PWM_Update(EPWM1Controller *p)
 {
     Uint16 CompareValue = 0;
     p->pwm.Duty = p->ctr.u;
@@ -692,7 +700,7 @@ void PWM_Enable(void) { EALLOW; EPwm1Regs.TZCLR.bit.OST = 1; EDIS; }
  * @param[inout] p  指向主Boost控制器结构体的指针。
  */
 #pragma CODE_SECTION(ShortOff, ".TI.ramfunc")
-void ShortOff(BoostController *p)
+void ShortOff(EPWM1Controller *p)
 {
     #define I_OUT_SHORT_MAX 15.0f
     #define V_OUT_SHORT_MIN 7.5f
@@ -714,7 +722,7 @@ void ShortOff(BoostController *p)
  * @param[inout] p  指向主Boost控制器结构体的指针。
  */
 #pragma CODE_SECTION(State_M, ".TI.ramfunc")
-void State_M(BoostController *p)
+void State_M(EPWM1Controller *p)
 {
     if (p->flag.StateM != Rise)
     {
@@ -744,7 +752,7 @@ void State_M(BoostController *p)
  * @param[inout] p  指向主Boost控制器结构体的指针。
  */
 #pragma CODE_SECTION(SlowP, ".TI.ramfunc")
-void SlowP(BoostController *p)
+void SlowP(EPWM1Controller *p)
 {
     SwOCP(p);
     SwOVP(p);
@@ -768,7 +776,7 @@ void SlowP(BoostController *p)
  * @param[inout] p  指向主Boost控制器结构体的指针。
  */
 #pragma CODE_SECTION(ValInit, ".TI.ramfunc")
-static void ValInit(BoostController *p)
+static void ValInit(EPWM1Controller *p)
 {
     p->flag.Error = Error_NOERR;
 }
@@ -783,7 +791,7 @@ static void ValInit(BoostController *p)
  * @param[inout] p  指向主Boost控制器结构体的指针。
  */
 #pragma CODE_SECTION(StateMInit, ".TI.ramfunc")
-static void StateMInit(BoostController *p)
+static void StateMInit(EPWM1Controller *p)
 {
     ValInit(p);
     LED1_ON;
@@ -801,7 +809,7 @@ static void StateMInit(BoostController *p)
  * @param[inout] p  指向主Boost控制器结构体的指针。
  */
 #pragma CODE_SECTION(StateMWait, ".TI.ramfunc")
-static void StateMWait(BoostController *p)
+static void StateMWait(EPWM1Controller *p)
 {
     static unsigned int CntS = 0;
 //    LED1_OFF; LED2_ON; LED3_OFF; LED4_OFF; LED5_OFF;
@@ -821,7 +829,7 @@ static void StateMWait(BoostController *p)
  * @details   立即关闭PWM、记录配置错误，并将主状态机切换到Err状态。
  */
 #pragma CODE_SECTION(StateMControlConfigError, ".TI.ramfunc")
-static void StateMControlConfigError(BoostController *p)
+static void StateMControlConfigError(EPWM1Controller *p)
 {
     // 先关闭PWM，再记录错误并进入故障状态
     PWM_Disable();
@@ -871,7 +879,7 @@ static Uint16 StateMRiseRampToTarget(float *value, float target, float step)
  * @return    1U表示初始化成功，0U表示控制模式配置错误。
  */
 #pragma CODE_SECTION(StateMRiseEnter, ".TI.ramfunc")
-static Uint16 StateMRiseEnter(BoostController *p)
+static Uint16 StateMRiseEnter(EPWM1Controller *p)
 {
     // 清除各控制器的历史状态，保证每次软启动条件一致
     PI_Reset(&p->ctr.V_Loop);
@@ -915,7 +923,7 @@ static Uint16 StateMRiseEnter(BoostController *p)
  * @return    1U表示已到达目标值，0U表示尚未完成或发生配置错误。
  */
 #pragma CODE_SECTION(StateMRiseUpdate, ".TI.ramfunc")
-static Uint16 StateMRiseUpdate(BoostController *p, Uint16 rampEnabled)
+static Uint16 StateMRiseUpdate(EPWM1Controller *p, Uint16 rampEnabled)
 {
     float *value;
     float target;
@@ -968,7 +976,7 @@ static Uint16 StateMRiseUpdate(BoostController *p, Uint16 rampEnabled)
  * @param[inout] p  指向Boost控制器结构体的指针。
  */
 #pragma CODE_SECTION(StateMRise, ".TI.ramfunc")
-static void StateMRise(BoostController *p)
+static void StateMRise(EPWM1Controller *p)
 {
     Uint16 rampDone;
 
@@ -1019,7 +1027,7 @@ static void StateMRise(BoostController *p)
  * @param[inout] p  指向主Boost控制器结构体的指针。
  */
 #pragma CODE_SECTION(StateMRun, ".TI.ramfunc")
-static void StateMRun(BoostController *p)
+static void StateMRun(EPWM1Controller *p)
 {
 //    LED1_OFF; LED2_OFF; LED3_OFF; LED4_ON; LED5_OFF; // 指示正常运行状态
     // 在运行状态下，PI控制器应在定时器中断中持续运行。
@@ -1036,7 +1044,7 @@ static void StateMRun(BoostController *p)
  * @param[inout] p  指向主Boost控制器结构体的指针。
  */
 #pragma CODE_SECTION(StateMErr, ".TI.ramfunc")
-static void StateMErr(BoostController *p)
+static void StateMErr(EPWM1Controller *p)
 {
 //    LED1_OFF; LED2_OFF; LED3_OFF; LED4_OFF; LED5_ON; // 指示错误状态
     PWM_Disable();
@@ -1054,7 +1062,7 @@ static void StateMErr(BoostController *p)
  * @param[inout] p  指向主Boost控制器结构体的指针。
  */
 #pragma CODE_SECTION(SwOCP, ".TI.ramfunc")
-static void SwOCP(BoostController *p)
+static void SwOCP(EPWM1Controller *p)
 {
     #define MAX_OCP_VAL 15.0f
     static unsigned int OCPCnt = 0; // 用于故障持续性计数的计数器
@@ -1081,7 +1089,7 @@ static void SwOCP(BoostController *p)
  * @param[inout] p  指向主Boost控制器结构体的指针。
  */
 #pragma CODE_SECTION(SwOVP, ".TI.ramfunc")
-static void SwOVP(BoostController *p)
+static void SwOVP(EPWM1Controller *p)
 {
     #define MAX_OVP_VAL 150.0f
     static unsigned int OVPCnt = 0;
@@ -1109,7 +1117,7 @@ static void SwOVP(BoostController *p)
  * @param[inout] p  指向主Boost控制器结构体的指针。
  */
 #pragma CODE_SECTION(SwUVP, ".TI.ramfunc")
-static void SwUVP(BoostController *p)
+static void SwUVP(EPWM1Controller *p)
 {
     #define MIN_UVP_VAL 25.0f
     static unsigned int UVPCnt = 0;
@@ -1126,7 +1134,7 @@ static void SwUVP(BoostController *p)
     }
 }
 
-void boost_converter_Init(BoostController *p)
+void EPWM1_Controller_Init(EPWM1Controller *p)
 {
-    memset(p, 0, sizeof(BoostController));
+    memset(p, 0, sizeof(EPWM1Controller));
 }

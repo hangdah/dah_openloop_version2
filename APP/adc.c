@@ -14,9 +14,9 @@
 #include "DSP2833x_Examples.h"
 
 // --- 模块化重构核心 ---
-// 声明在 main.c 中定义的外部 "getter" 函数
+// Legacy EPWM1 handle is defined in function.c; this ISR is not enabled by the application.
 // 这使得本文件可以安全地访问到主控制器句柄
-extern BoostController* GetBoostHandle(void);
+extern EPWM1Controller* GetEPWM1Handle(void);
 // ----------------------
 
 
@@ -69,7 +69,7 @@ void ADC_Init(void)
 #pragma CODE_SECTION(adc_isr, ".TI.ramfunc")
 interrupt void adc_isr(void)
 {
-    BoostController *p = GetBoostHandle();
+    EPWM1Controller *p = GetEPWM1Handle();
 
     if (AdcRegs.ADCST.bit.INT_SEQ1 == 1)
     {

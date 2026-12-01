@@ -167,7 +167,7 @@ typedef struct
     PwmValues       pwm;
     AdcValues       adc;
     ControlValues   ctr;
-} BoostController;
+} EPWM1Controller;
 
 
 // --- 公共函数声明 ---
@@ -175,32 +175,33 @@ typedef struct
 
 // 初始化/设置
 
-void Control_Init(BoostController *p);
-void PWM_Values_Init(BoostController *p);
-float Get_TBPRD(BoostController *p); // Getter函数，用于安全获取内部数据
-void boost_converter_Init(BoostController *p);
+EPWM1Controller *GetEPWM1Handle(void);
+void Control_Init(EPWM1Controller *p);
+void PWM_Values_Init(EPWM1Controller *p);
+float Get_TBPRD(EPWM1Controller *p); // Getter函数，用于安全获取内部数据
+void EPWM1_Controller_Init(EPWM1Controller *p);
 
 // PI 控制器通用函数
-void PI_Init(BoostController *p);
+void PI_Init(EPWM1Controller *p);
 void PI_Reset(PIController *pi);
 float PI_ComputeIncremental_AntiWindup(PIController *pi, float ref, float fbk);
 
 // SMC 控制器函数
-void SMC_Init(BoostController *p);
+void SMC_Init(EPWM1Controller *p);
 void SMC_Reset(SMController *smc);
 float SMC_Compute(SMController *smc, float IL_ref, float IL, float Vin, float Vout);
 
 // 中断中调用的高速函数
-void Adc_Sample_Process(BoostController *p); // 这是个通用名称，用于 timer0
-void Process_Valley_Samples(BoostController *p);
-void Process_Peak_Samples(BoostController *p);
-void Control_Loop_Compute(BoostController *p);
-void PWM_Update(BoostController *p);
+void Adc_Sample_Process(EPWM1Controller *p); // 这是个通用名称，用于 timer0
+void Process_Valley_Samples(EPWM1Controller *p);
+void Process_Peak_Samples(EPWM1Controller *p);
+void Control_Loop_Compute(EPWM1Controller *p);
+void PWM_Update(EPWM1Controller *p);
 
 // 定时器中调用的慢速函数
-void State_M(BoostController *p);
-void SlowP(BoostController *p);
-void ShortOff(BoostController *p);
+void State_M(EPWM1Controller *p);
+void SlowP(EPWM1Controller *p);
+void ShortOff(EPWM1Controller *p);
 
 // PWM硬件控制函数
 void PWM_Disable(void);
