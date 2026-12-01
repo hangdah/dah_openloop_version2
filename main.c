@@ -1,18 +1,18 @@
 /**
  * @file    main.c
- * @brief   Open-loop application entry point for EPWM1 through EPWM4
+ * @brief   三级功率级开环应用入口，分别使用 ePWM1 至 ePWM4。
  * @author  dah
  */
 
-#include "epwm_app.h"
+#include "power_app.h"
 
 void main(void)
 {
-    EPWMApp_Init();
-    EPWMApp_Start();
+    PowerApp_Init();
+    PowerApp_Start();
 
     for (;;)
     {
-        EPWMApp_BackgroundTask();
+        PowerApp_BackgroundTask();
     }
 }

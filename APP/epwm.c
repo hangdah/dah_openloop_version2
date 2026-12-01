@@ -255,17 +255,9 @@ void EPWM4_Init(Uint16 tbprd)
     EPwm4Regs.TBCTL.bit.CLKDIV = TB_DIV1;
     EPwm4Regs.TBCTL.bit.PRDLD = TB_SHADOW;
 
-#if INVERTER_MODULATION_MODE == INVERTER_MODULATION_UNIPOLAR
-    // Unipolar modulation: use the same carrier phase as EPWM3.
+    // 默认同相；逆变器初始化根据句柄中的调制模式重新配置相位。
     EPwm4Regs.TBPHS.half.TBPHS = 0;
     EPwm4Regs.TBCTL.bit.PHSDIR = TB_UP;
-#elif INVERTER_MODULATION_MODE == INVERTER_MODULATION_UNIPOLAR_DOUBLE_FREQ
-    // Double-frequency unipolar modulation: use the opposite carrier phase.
-    EPwm4Regs.TBPHS.half.TBPHS = tbprd;
-    EPwm4Regs.TBCTL.bit.PHSDIR = TB_DOWN;
-#else
-#error Unsupported INVERTER_MODULATION_MODE
-#endif
 
     // Compare: load shadow values at counter zero.
     EPwm4Regs.CMPCTL.bit.SHDWAMODE = CC_SHADOW;

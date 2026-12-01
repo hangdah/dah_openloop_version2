@@ -11,14 +11,6 @@
 #include "DSP2833x_Device.h"
 #include "DSP2833x_Examples.h"
 
-// Inverter carrier mode for the EPWM3 master and EPWM4 slave.
-#define INVERTER_MODULATION_UNIPOLAR              0U
-#define INVERTER_MODULATION_UNIPOLAR_DOUBLE_FREQ  1U
-
-#ifndef INVERTER_MODULATION_MODE
-#define INVERTER_MODULATION_MODE INVERTER_MODULATION_UNIPOLAR
-#endif
-
 void EPWM1_Init(Uint16 tbprd);
 void EPWM2_Init(Uint16 tbprd);
 // Initialize EPWM3 and EPWM4 with the same tbprd while their time bases are frozen.

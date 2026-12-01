@@ -8,22 +8,23 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 TI C2000 (TMS320F28335) **Boost + LLC + Inverter 三级开环工程**（`dah_openloop_version2`），由原 Boost 模板 `dah_boost_template` 改造。CCS 12.8.0，TI CGT 22.6.1.LTS，COFF 格式，FPU32 硬件浮点。
 
-**当前主流程为三级开环发波。** `main.c -> EPWMApp_Init() -> EPWMApp_Start()` 初始化全部四路 ePWM；ePWM1（Boost）和 ePWM2（LLC）直接启动，ePWM3/4（Inverter）等待约 100 ms 后自动启动查表 SPWM。前台循环调用 `EPWMApp_BackgroundTask()` 更新 ePWM1/2 占空比并处理逆变启动；不启动 ADC、Timer、PI/SMC 或旧状态机。
+**当前主流程为三级开环发波。** `main.c -> PowerApp_Init() -> PowerApp_Start()` 初始化全部四路 ePWM；ePWM1（Boost）和 ePWM2（LLC）直接启动，ePWM3/4（Inverter）等待约 100 ms 后自动启动查表 SPWM。前台循环调用 `PowerApp_BackgroundTask()` 更新 ePWM1/2 占空比并处理逆变启动；不启动 ADC、Timer、PI/SMC 或旧状态机。
 
 - 默认给定：ePWM1 为 160 kHz、ePWM2 为 300 kHz，两路均为 50% 占空比和 100 ns 双沿死区。
-- 默认配置在 `APP/epwm_app.c` 的 `EPWM1_Config` / `EPWM2_Config`；运行时通过 `EPWM1_Duty` / `EPWM2_Duty` 或对应的 `SetDuty()` 接口调整占空比。
+- ePWM1/2 默认配置在 `APP/epwm_openloop.c` 的两个静态 `EPWMOpenLoopController` 初值中，获取接口为 `GetEPWM1OpenLoopHandle()` / `GetEPWM2OpenLoopHandle()`；初始占空比使用 `Config.Duty`，在线给定使用 `State.Duty`，也保留两路 `SetDuty()` 包装接口。
 - 逆变移植依据为 `inverter.md`，实现为 `APP/inverter.c` / `inverter.h`。ePWM3/4 为 50 kHz，正弦 50 Hz、1000 点、M=0.78，死区分别沿用 0.3 μs / 5 μs。
+- 逆变器统一使用 `InverterController`，通过 `GetInverterHandle()` 获取当前对象。`Config` 为待应用配置，`PWM` 为计算结果及生效参数，`State` 为共享状态，`SineTable` 为查表数据。默认值集中在 `inverter.c` 的静态对象初值中；应用层说明使用中文注释。
 - ePWM3 零点中断 `Inverter_EPWM3_ISR()` 作为 50 kHz 更新节拍；累计 5000 次后由 `Inverter_BackgroundTask()` 解封逆变输出。所有 SOCA/SOCB 保持禁用，不复制文档中的 ADC 触发链路。
 - 普通单极性模式用 ePWM4 的 `AQCSFRC.CSFA` 明确建立固定桥臂电平，零点影子装载；不能将 TBPRD+1 比较值等同于主动置高。倍频模式清除 AQ 强制。
-- `Inverter_Disable()` 封锁 ePWM3/4 并取消自动启动；运行中检测到任一路 OST 则保持逆变关断。此逻辑不代表外部 TZ1 引脚已验证或完整三级保护已完成。
-- `boost_app.c/.h` 已更名为 `epwm_app.c/.h`。原模板算法保留，其句柄更名为 `EPWM1Controller` / `GetEPWM1Handle()`，定义在 `function.c`；当前主流程不使用该句柄。
+- `Inverter_Init(p)`、`Inverter_Disable(p)` 和 `Inverter_BackgroundTask(p)` 均显式传入句柄；ISR 使用初始化时绑定的同一对象。初始化失败返回 0 并保持逆变关断，具体状态见 `p->State.Initialized`。此逻辑不代表外部 TZ1 引脚已验证或完整三级保护已完成。
+- `boost_app.c/.h` 已更名为 `power_app.c/.h`。原模板算法保留，其句柄更名为 `EPWM1Controller` / `GetEPWM1Handle()`，定义在 `function.c`；当前主流程不使用该句柄。
 
 ## 三级开环实施约束
 
-- ePWM1/2 独立开环输出，ePWM3/4 使用 `INVERTER_MODULATION_MODE` 选择两种配套 SPWM 模式；参考文档的 ePWM1/2 不得覆盖本工程的 Boost/LLC 配置。
+- ePWM1/2 独立开环输出，ePWM3/4 使用 `Config.ModulationMode` 选择两种配套 SPWM 模式；不再使用模式选择宏。修改配置后须冻结时基、关闭中断并重新初始化，不能仅改运行中的配置而使载波与表值不一致。
 - 三级运行目标为开环给定，PI/SMC/MPPT 不参与反馈调节；保留采样观测、启动条件判断和故障保护能力。
 - 编写驱动前，先确认 `README.md` 中列出的桥型、资源分配、有效电平、频率、死区、调制方式、启停条件和故障输入，不自行指定新增功率级参数。
-- 沿用 `main.c -> APP/epwm_app.c` 的入口结构，两路参数和使能操作使用 ePWM 命名。
+- 沿用 `main.c -> APP/power_app.c` 的入口结构，两路参数和使能操作使用 ePWM 命名。
 - 现有 `PWM_Enable()` / `PWM_Disable()` 仅控制 ePWM1。新增 LLC/Inverter 时必须覆盖各级输出的初始化关断、正常启停和故障联动关断。
 - 按“资源与参数确认 → 各级无功率波形检查 → 分级低压限流实验 → 整机联调”推进，更新文档时分别记录已实现和已验证内容。
 - 不擅自删除历史控制算法、升级工具链或修复无关代码；已有源码问题先记录在文档中，后续按任务范围处理。
@@ -41,10 +42,10 @@ TI C2000 (TMS320F28335) **Boost + LLC + Inverter 三级开环工程**（`dah_ope
 
 - `.cproject` / `.ccsproject` 声明 `LINKER_COMMAND_FILE=28335_RAM_lnk.cmd`（RAM 调试），但**该文件不存在于工程中**
 - 现有 `Debug/makefile` 使用 `DSP2833x_Librsries/F28335.cmd`（Flash）和 `DSP2833x_Librsries/DSP2833x_Headers_nonBIOS.cmd`；旧产物不代表当前源码构建结果
-- 应用 Flash 初始化由 `epwm_app.h` 中的 `EPWM_APP_FLASH_ENABLE` 控制，默认 `1`；ramfunc 复制和 `InitFlash()` 位于 `APP/epwm_app.c` 的 `MCU_Init()`
+- 应用 Flash 初始化由 `power_app.h` 中的 `POWER_APP_FLASH_ENABLE` 控制，默认 `1`；ramfunc 复制和 `InitFlash()` 位于 `APP/power_app.c` 的 `MCU_Init()`
 - **构建风险**: 重新生成构建文件后，可能因缺失的 `28335_RAM_lnk.cmd` 链接失败。需要修改构建配置时先确认部署方案，本次只记录：
   - **Flash 部署**（与现有产物一致）：把工程链接器设置改为 `DSP2833x_Librsries/F28335.cmd`
-  - **RAM 调试**：补齐匹配的 RAM 链接文件，并将 `EPWM_APP_FLASH_ENABLE` 设为 `0`
+  - **RAM 调试**：补齐匹配的 RAM 链接文件，并将 `POWER_APP_FLASH_ENABLE` 设为 `0`
 - `DSP2833x_Headers_nonBIOS.cmd`（外设寄存器映射）两种方式都必须留在链接列表内
 - 应用文件更名后，在 CCS 中刷新工程并重新生成构建文件，不手改旧 makefile。
 
@@ -166,12 +167,15 @@ Init → Wait(1.5s延时) → Rise(参考斜坡) → Run(正常运行) → Err(�
 
 ```
 main.c
- └── epwm_app.h → 应用初始化、发波启动和占空比调参接口
+ └── power_app.h → 应用初始化、发波启动和占空比调参接口
 
-epwm_app.c
- ├── epwm_app.h → 两路开环配置和调参变量
+power_app.c
+ ├── power_app.h → 系统与三级功率级调度接口
+ ├── epwm_openloop.h → ePWM1/2 独立句柄的初始化、使能和前台调参
  ├── inverter.h → 逆变初始化、前台启动和 ePWM3 中断
- └── epwm.h     → EPWM1_Init()、EPWM2_Init()、比较值设置和时基控制
+ └── epwm.h     → 共用时基冻结与启动
+
+epwm_openloop.c → ePWM1/2 共用开环实现，调用 EPWM1_Init() / EPWM2_Init()
 
 inverter.c → 正弦表、EPWM3_Init() / EPWM4_Init()、逆变延时启动及开环更新
 
@@ -182,7 +186,7 @@ exit.c     → XINT1 外部中断 (未使用)
 
 ### 编码注意事项
 
-- 时间关键函数使用 `#pragma CODE_SECTION(func, ".TI.ramfunc")` 放置到 RAM 运行（Flash 构建时由 epwm_app.c 的 memcpy 从 FLASHD 拷贝到 RAML0）
+- 时间关键函数使用 `#pragma CODE_SECTION(func, ".TI.ramfunc")` 放置到 RAM 运行（Flash 构建时由 power_app.c 的 memcpy 从 FLASHD 拷贝到 RAML0）
 - 寄存器访问需 `EALLOW`/`EDIS` 保护
 - ADC 结果低 4 位为无效位，需 `>> 4` 右移获取 12 位值
 - COFF 格式（非 ELF），`.cproject` 中 `OUTPUT_FORMAT=COFF`
