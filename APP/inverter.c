@@ -11,6 +11,7 @@
 #define INVERTER_AQ_FORCE_LOW  1U
 #define INVERTER_AQ_FORCE_HIGH 2U
 
+/* 默认参数在程序装载时建立；重新初始化使用当前 Config，不恢复默认值。 */
 static InverterController inverter_controller =
 {
     {
@@ -26,9 +27,9 @@ static InverterController inverter_controller =
         0.95f,         // 倍频占空比上限
         INVERTER_MODULATION_UNIPOLAR
     },
-    {0},
-    {0},
-    {0}
+    {0}, // PWM：计算结果和生效参数
+    {0}, // State：启动计数、查表索引和运行标志
+    {0}  // SineTable：初始化时生成完整正弦表
 };
 
 /* 两路固定硬件仅绑定一个当前句柄，ISR 与前台始终使用同一个对象。 */
@@ -40,17 +41,23 @@ static void Inverter_EPWM4_Init(InverterController *p);
 static void Inverter_GenerateSineTable(InverterController *p);
 static void Inverter_UpdatePWM(InverterController *p, float modulationValue);
 
+/* 中断及关键调用放入 RAM 运行，Flash 构建由系统入口完成函数搬运。 */
 #pragma CODE_SECTION(Inverter_EPWM3_ISR, ".TI.ramfunc")
 #pragma CODE_SECTION(Inverter_Disable, ".TI.ramfunc")
 #pragma CODE_SECTION(Inverter_UpdatePWM, ".TI.ramfunc")
 
+/* 返回当前绑定的逆变器句柄，不执行初始化或分配内存。 */
 InverterController *GetInverterHandle(void)
 {
+    // 返回同一对象地址，供配置、前台和 ISR 共享。
     return inverter_handle;
 }
 
+/* 根据 p->Config 初始化两路 PWM、正弦表和中断；返回 1 成功、0 失败。
+ * 调用前须关闭中断并冻结时基，成功后仍保持封锁，等待前台启动。 */
 Uint16 Inverter_Init(InverterController *p)
 {
+    // 空句柄直接返回失败，不执行初始化。
     if (p == 0)
     {
         return 0U;
@@ -59,17 +66,21 @@ Uint16 Inverter_Init(InverterController *p)
     /* 调用方已冻结时基并关闭中断，先封锁输出再应用新配置。 */
     inverter_handle = p;
     Inverter_Disable(p);
+    // 清除旧成功标志和查表状态，配置无效时不允许继续自动启动。
     p->State.Initialized = 0U;
     p->State.StartupTicks = 0U;
     p->State.Index = 0U;
+    // 在 if 中实际执行换算函数；返回 0 就结束本次初始化。
     if (Inverter_PWMValues_Init(p) == 0U)
     {
         return 0U;
     }
 
+    // 准备正弦表，再按主模块、从模块顺序配置硬件。
     Inverter_GenerateSineTable(p);
     Inverter_EPWM3_Init(p);
     Inverter_EPWM4_Init(p);
+    // 底层初始化会清 Trip 标志，因此再次封锁后提交各模式的初始比较值。
     Inverter_Disable(p);
 
     if (p->PWM.ModulationMode == INVERTER_MODULATION_UNIPOLAR)
@@ -81,20 +92,24 @@ Uint16 Inverter_Init(InverterController *p)
         Inverter_UpdatePWM(p, 0.5f);
     }
 
+    // 标记初始化完成并允许等待计时，此处不立即使能功率输出。
     p->State.Initialized = 1U;
     p->State.AutoStart = 1U;
     return 1U;
 }
 
 /* 配置只在初始化时换算；ISR 使用已生效参数，避免模式与载波相位不一致。 */
+/* 校验 Config 并计算 PWM 参数；返回 1 成功、0 失败，本函数不写硬件。 */
 static Uint16 Inverter_PWMValues_Init(InverterController *p)
 {
     float period;
     float deadTime3;
     float deadTime4;
     float startupTicks;
+    // config 是 Config 的地址，不是另一份配置副本。
     InverterConfig *config = &p->Config;
 
+    // 检查频率、调制度、限幅、死区和等待时间，避免无效值参与计算。
     if (!(config->CPUFrequencyHz > 0.0f && config->CPUFrequencyHz <= 150000000.0f) ||
         !(config->PWMFrequencyHz > 0.0f && config->PWMFrequencyHz <= config->CPUFrequencyHz / 4.0f) ||
         !(config->SineFrequencyHz > 0.0f && config->SineFrequencyHz <= config->PWMFrequencyHz) ||
@@ -106,6 +121,7 @@ static Uint16 Inverter_PWMValues_Init(InverterController *p)
     {
         return 0U;
     }
+    // 仅接受已实现的两种模式，防止表值格式与载波配置不匹配。
     if ((config->ModulationMode != INVERTER_MODULATION_UNIPOLAR) &&
         (config->ModulationMode != INVERTER_MODULATION_UNIPOLAR_DOUBLE_FREQ))
     {
@@ -118,7 +134,9 @@ static Uint16 Inverter_PWMValues_Init(InverterController *p)
         return 0U;
     }
 
+    // 不分频、增减计数模式：TBPRD = CPU频率 / (2 × PWM频率)。
     period = config->CPUFrequencyHz / (2.0f * config->PWMFrequencyHz);
+    // 将两路死区从 us 换算成 TBCLK 计数，并检查硬件计数范围。
     deadTime3 = config->EPWM3DeadTimeUs * (config->CPUFrequencyHz / 1000000.0f);
     deadTime4 = config->EPWM4DeadTimeUs * (config->CPUFrequencyHz / 1000000.0f);
     if (!(period >= 2.0f && period < 65535.0f) ||
@@ -127,18 +145,22 @@ static Uint16 Inverter_PWMValues_Init(InverterController *p)
         return 0U;
     }
 
+    // 周期四舍五入，同时为普通单极性使用的 TBPRD+1 保留表示空间。
     p->PWM.TBPRD = (Uint16)(period + 0.5f);
     if (p->PWM.TBPRD == 65535U)
     {
         return 0U;
     }
+    // 使用取整后的周期计算实际载波、正弦频率，便于调试观察。
     p->PWM.FrequencyHz = config->CPUFrequencyHz / (2.0f * (float)p->PWM.TBPRD);
     p->PWM.SineFrequencyHz = p->PWM.FrequencyHz / (float)INVERTER_SINE_TABLE_POINTS;
+    // 等待时间换算成中断次数；默认 100 ms、50 kHz 对应 5000 次。
     startupTicks = config->StartupDelayMs * p->PWM.FrequencyHz / 1000.0f;
     if (!(startupTicks <= 65535.0f))
     {
         return 0U;
     }
+    // 保存计数、模式和限幅，运行中 ISR 使用这份已生效参数。
     p->PWM.EPWM3DeadTime = (Uint16)(deadTime3 + 0.5f);
     p->PWM.EPWM4DeadTime = (Uint16)(deadTime4 + 0.5f);
     p->PWM.StartupDelayTicks = (Uint16)(startupTicks + 0.5f);
@@ -150,11 +172,14 @@ static Uint16 Inverter_PWMValues_Init(InverterController *p)
 }
 
 /* ePWM3 为逆变主模块，同时提供查表更新中断。 */
+/* 读取生效参数，配置主模块及周期更新中断，不开放 CPU 全局中断。 */
 static void Inverter_EPWM3_Init(InverterController *p)
 {
+    // 复用底层 GPIO、时基、AQ 和 TZ 配置，将 ePWM3 设为主模块。
     EPWM3_Init(p->PWM.TBPRD);
 
     EALLOW;
+    // 装载死区；AQ 软件强制命令在零点装载，与比较值更新时刻配套。
     EPwm3Regs.DBRED = p->PWM.EPWM3DeadTime;
     EPwm3Regs.DBFED = p->PWM.EPWM3DeadTime;
     EPwm3Regs.AQSFRC.bit.RLDCSF = 0;
@@ -163,21 +188,28 @@ static void Inverter_EPWM3_Init(InverterController *p)
     EPwm3Regs.ETSEL.bit.SOCAEN = 0;
     EPwm3Regs.ETSEL.bit.SOCBEN = 0;
     EPwm3Regs.ETSEL.bit.INTEN = 0;
+    // 登记 ISR 地址；以后由硬件触发 CPU 执行，无需在 main 中直接调用。
     PieVectTable.EPWM3_INT = &Inverter_EPWM3_ISR;
+    // 每个载波周期零点触发一次中断，清旧标志后再使能。
     EPwm3Regs.ETSEL.bit.INTSEL = ET_CTR_ZERO;
     EPwm3Regs.ETPS.bit.INTPRD = ET_1ST;
     EPwm3Regs.ETCLR.bit.INT = 1;
     EPwm3Regs.ETSEL.bit.INTEN = 1;
+    // 打开 PIE 第 3 组第 3 路，全局中断稍后由 PowerApp_Start 开放。
     PieCtrlRegs.PIEIER3.bit.INTx3 = 1;
     EDIS;
+    // 允许 CPU 响应第 3 组中断，保留其他组的使能设置。
     IER |= M_INT3;
 }
 
 /* ePWM4 为从模块，载波相位与句柄中已生效的调制模式配套。 */
+/* 配置从模块相位、死区和 AQ，载波相位与正弦表使用同一生效模式。 */
 static void Inverter_EPWM4_Init(InverterController *p)
 {
+    // 使用与主模块相同的周期，接收 ePWM3 同步信号。
     EPWM4_Init(p->PWM.TBPRD);
 
+    // 普通单极性采用同相载波，倍频模式从周期峰值向下计数。
     EALLOW;
     if (p->PWM.ModulationMode == INVERTER_MODULATION_UNIPOLAR)
     {
@@ -189,22 +221,28 @@ static void Inverter_EPWM4_Init(InverterController *p)
         EPwm4Regs.TBPHS.half.TBPHS = p->PWM.TBPRD;
         EPwm4Regs.TBCTL.bit.PHSDIR = TB_DOWN;
     }
+    // 装载从模块死区并清旧 AQ 强制，避免重新初始化后残留固定电平。
     EPwm4Regs.DBRED = p->PWM.EPWM4DeadTime;
     EPwm4Regs.DBFED = p->PWM.EPWM4DeadTime;
     EPwm4Regs.AQSFRC.bit.RLDCSF = 0;
     EPwm4Regs.AQCSFRC.all = 0;
+    // 从模块不触发 ADC，也不重复产生更新中断，统一由 ePWM3 调度。
     EPwm4Regs.ETSEL.bit.SOCAEN = 0;
     EPwm4Regs.ETSEL.bit.SOCBEN = 0;
     EPwm4Regs.ETSEL.bit.INTEN = 0;
     EDIS;
 }
 
+/* 封锁 ePWM3/4 并取消自动启动，不停止时基或中断。
+ * p 为空时仍封锁硬件，只跳过软件状态更新。 */
 void Inverter_Disable(InverterController *p)
 {
+    // 同时触发两路 OST，按底层 TZ 动作封锁整个逆变桥。
     EALLOW;
     EPwm3Regs.TZFRC.bit.OST = 1;
     EPwm4Regs.TZFRC.bit.OST = 1;
     EDIS;
+    // 取消本次自动启动，前台不会在主动停机后自行恢复输出。
     if (p != 0)
     {
         p->State.Running = 0U;
@@ -213,18 +251,24 @@ void Inverter_Disable(InverterController *p)
 }
 
 /* 达到等待次数后，从正弦表起点启动；主动停机后不自动重启。 */
+/* 主循环调用：等待计数达到要求后解除封锁，不在此处逐点更新 SPWM。 */
 void Inverter_BackgroundTask(InverterController *p)
 {
+    // 只有句柄有效且初始化成功，才允许处理启动条件。
     if ((p == 0) || (p->State.Initialized == 0U))
     {
         return;
     }
+    // 读取 ISR 累计的计数，不用主循环执行次数计时。
     if ((p->State.AutoStart != 0U) &&
         (p->State.StartupTicks >= p->PWM.StartupDelayTicks))
     {
+        // 短暂关闭中断，防止启动标志、查表索引和 Trip 清除过程被交叉访问。
         DINT;
+        // 关中断后再次检查，避免 ISR 此前已取消启动却仍继续解封。
         if (p->State.AutoStart != 0U)
         {
+            // 从正弦表起点开始，只解除一次等待封锁；这不是幅值渐增软启动。
             p->State.Index = 0U;
             p->State.AutoStart = 0U;
             EALLOW;
@@ -233,21 +277,26 @@ void Inverter_BackgroundTask(InverterController *p)
             EDIS;
             p->State.Running = 1U;
         }
+        // 本函数由已启动应用的前台调用，操作完成后恢复中断响应。
         EINT;
     }
 }
 
+/* ePWM3 零点中断，默认 50 kHz；等待时计数，运行时每次更新一个表点。 */
 interrupt void Inverter_EPWM3_ISR(void)
 {
+    // 中断使用初始化时绑定的句柄，不复制参数或正弦表。
     InverterController *p = inverter_handle;
 
     if (p->State.Initialized != 0U)
     {
+        // 等待阶段只累计计数，不推进表索引，计数达到目标后停止递增。
         if ((p->State.AutoStart != 0U) &&
             (p->State.StartupTicks < p->PWM.StartupDelayTicks))
         {
             p->State.StartupTicks++;
         }
+        // 只有 Running 为 1 才执行逐点更新，停机时保持当前表位置。
         if (p->State.Running != 0U)
         {
             /* 任一路 OST 触发后封锁整个逆变桥，保留停机状态。 */
@@ -257,31 +306,38 @@ interrupt void Inverter_EPWM3_ISR(void)
             }
             else
             {
+                // 表读完后回到起点，默认 1000 次更新完成一个 50 Hz 周期。
                 if (p->State.Index >= INVERTER_SINE_TABLE_POINTS)
                 {
                     p->State.Index = 0U;
                 }
+                // 先用当前表点更新比较值，再将索引移到下一点。
                 Inverter_UpdatePWM(p, p->SineTable[p->State.Index]);
                 p->State.Index++;
             }
         }
     }
+    // 清事件标志并应答 PIE 分组，允许后续中断继续进入。
     EPwm3Regs.ETCLR.bit.INT = 1;
     PieCtrlRegs.PIEACK.all = PIEACK_GROUP3;
 }
 
+/* 初始化时生成整周期调制表，运行中修改 Config 不会自动重新生成。 */
 static void Inverter_GenerateSineTable(InverterController *p)
 {
     Uint16 i;
     float rad;
     float value;
 
+    // 在初始化阶段一次生成整张表，ISR 内不再实时计算 sin。
     for (i = 0U; i < INVERTER_SINE_TABLE_POINTS; i++)
     {
+        // 索引均匀映射到 0～2π，再乘开环调制度。
         rad = 2.0f * 3.14159f * (float)i / (float)INVERTER_SINE_TABLE_POINTS;
         value = p->Config.ModulationIndex * (float)sin(rad);
         if (p->PWM.ModulationMode == INVERTER_MODULATION_UNIPOLAR)
         {
+            // 普通单极性保留表值正负号，供更新函数区分两个半周。
             p->SineTable[i] = value;
         }
         else
@@ -292,12 +348,14 @@ static void Inverter_GenerateSineTable(InverterController *p)
     }
 }
 
+/* 将表点转换为比较值；普通单极性输入正负调制量，倍频输入已含偏置的占空比。 */
 static void Inverter_UpdatePWM(InverterController *p, float modulationValue)
 {
     Uint16 compare;
 
     if (p->PWM.ModulationMode == INVERTER_MODULATION_UNIPOLAR)
     {
+        // 普通单极性先按初始化时保存的正负调制限幅约束输入。
         if (modulationValue > p->PWM.ModulationMax)
         {
             modulationValue = p->PWM.ModulationMax;
@@ -306,8 +364,10 @@ static void Inverter_UpdatePWM(InverterController *p, float modulationValue)
         {
             modulationValue = -p->PWM.ModulationMax;
         }
+        // ePWM3 作为调制桥臂，ePWM4 根据半周切换固定电平。
         if (modulationValue >= 0.0f)
         {
+            // 正半周直接计算调制比较值，固定桥臂为高电平。
             compare = (Uint16)((float)p->PWM.TBPRD * modulationValue);
             EPwm3Regs.CMPA.half.CMPA = compare;
             EPwm4Regs.CMPA.half.CMPA = p->PWM.TBPRD + 1U;
@@ -316,6 +376,7 @@ static void Inverter_UpdatePWM(InverterController *p, float modulationValue)
         }
         else
         {
+            // 负半周按 1+调制量计算，固定桥臂为低电平。
             compare = (Uint16)((float)p->PWM.TBPRD * (1.0f + modulationValue));
             EPwm3Regs.CMPA.half.CMPA = compare;
             EPwm4Regs.CMPA.half.CMPA = 0U;
@@ -324,6 +385,7 @@ static void Inverter_UpdatePWM(InverterController *p, float modulationValue)
     }
     else
     {
+        // 倍频表已含 0.5 偏置，直接按占空比限幅，不再额外加偏置。
         if (modulationValue > p->PWM.DutyMax)
         {
             modulationValue = p->PWM.DutyMax;
@@ -332,6 +394,7 @@ static void Inverter_UpdatePWM(InverterController *p, float modulationValue)
         {
             modulationValue = p->PWM.DutyMin;
         }
+        // 两路写相同比较值，配合初始化设置的反相载波形成倍频调制。
         compare = (Uint16)((float)p->PWM.TBPRD * modulationValue);
         EPwm3Regs.CMPA.half.CMPA = compare;
         EPwm4Regs.CMPA.half.CMPA = compare;
