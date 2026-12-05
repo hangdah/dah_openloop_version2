@@ -4,6 +4,16 @@
  * @author  dah
  */
 
+ /** 
+    epwm1A: Boost Low Side Drive
+    epwm1B: Boost Gigh Side Drive
+    epwm2A: LLC Half Bridge Low Side Drive
+    epwm2B: LLC Half Bridge High Side Drive
+    epwm3A: HA
+    epwm3B: LA
+    epwm4A: LB
+    epwm4B: HB
+ */
 #include "power_app.h"
 
 void main(void)

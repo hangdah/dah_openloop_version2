@@ -14,6 +14,7 @@
 // 默认参数在程序装载时建立；重新初始化使用当前 Config，不恢复默认值。
 static InverterController inverter_controller =
 {
+     // InverterConfig Config
     {
         150000000.0f,                                           // CPU 时钟，Hz
         50000.0f,                                               // 载波及查表更新频率，Hz
@@ -25,11 +26,11 @@ static InverterController inverter_controller =
         0.95f,                                                  // 普通单极性调制限幅
         0.05f,                                                  // 倍频占空比下限
         0.95f,                                                  // 倍频占空比上限
-        INVERTER_MODULATION_UNIPOLAR
+        INVERTER_MODULATION_UNIPOLAR_DOUBLE_FREQ
     },
-    {0},                                                        // PWM：计算结果和生效参数
-    {0},                                                        // State：启动计数、查表索引和运行标志
-    {0}                                                         // SineTable：初始化时生成完整正弦表
+    {0},    // InverterPwmValues PWM：计算结果和生效参数
+    {0},    // InverterRunState State：启动计数、查表索引和运行标志
+    {0}     // SineTable[INVERTER_SINE_TABLE_POINTS] SineTable：初始化时生成完整正弦表
 };
 
 // 两路固定硬件仅绑定一个当前句柄，ISR 与前台始终使用同一个对象。
