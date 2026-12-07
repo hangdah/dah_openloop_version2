@@ -70,7 +70,8 @@ void EPWM1_Init(Uint16 tbprd){
     EALLOW;
     //初始化时基模块
     //SETUP SYNC
-    EPwm1Regs.TBCTL.bit.SYNCOSEL = TB_SYNC_DISABLE;
+    // 接收软件同步脉冲并向 ePWM2、ePWM4 分发；不改变 Boost 计数器。
+    EPwm1Regs.TBCTL.bit.SYNCOSEL = TB_SYNC_IN;
     //ALLOW EACH TIMER TO BESYNC'ED
     EPwm1Regs.TBCTL.bit.PHSEN = TB_DISABLE;
     EPwm1Regs.TBPHS.half.TBPHS = 0;
@@ -132,7 +133,8 @@ void EPWM2_Init(Uint16 tbprd)
     EALLOW;
 
     // Time base: match the EPWM1 counting and synchronization settings.
-    EPwm2Regs.TBCTL.bit.SYNCOSEL = TB_SYNC_DISABLE;
+    // 转发来自 ePWM1 的同步脉冲至 ePWM3；不改变 LLC 计数器。
+    EPwm2Regs.TBCTL.bit.SYNCOSEL = TB_SYNC_IN;
     EPwm2Regs.TBCTL.bit.PHSEN = TB_DISABLE;
     EPwm2Regs.TBPHS.half.TBPHS = 0;
     EPwm2Regs.TBCTR = 0x0000;
@@ -435,6 +437,14 @@ void EPWM_TimeBase_Freeze(void)
     EALLOW;                                                // 允许访问受保护寄存器
     SysCtrlRegs.PCLKCR0.bit.TBCLKSYNC = 0;                // 冻结所有ePWM模块的时基计数器
     EDIS;                                                  // 禁止访问受保护寄存器
+}
+
+// 仅在所有模块初始化并启动时基后调用一次，不在 PWM ISR 中周期调用。
+void EPWM_SoftwareSync(void)
+{
+    EALLOW;
+    EPwm1Regs.TBCTL.bit.SWFSYNC = 1;
+    EDIS;
 }
 
 void EPWM_TimeBase_Start(void)

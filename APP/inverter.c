@@ -189,10 +189,11 @@ static void Inverter_EPWM3_Init(InverterController *p)
 
     EALLOW;
 
-    // 时基：ePWM3 作为逆变主模块，在计数器零点输出同步信号。
-    EPwm3Regs.TBCTL.bit.SYNCOSEL = TB_CTR_ZERO;
-    EPwm3Regs.TBCTL.bit.PHSEN = TB_DISABLE;
+    // 时基：ePWM3 经 ePWM2 接收一次性同步脉冲，不产生周期同步信号。
+    EPwm3Regs.TBCTL.bit.SYNCOSEL = TB_SYNC_DISABLE;
+    EPwm3Regs.TBCTL.bit.PHSEN = TB_ENABLE;
     EPwm3Regs.TBPHS.half.TBPHS = 0;
+    EPwm3Regs.TBCTL.bit.PHSDIR = TB_UP;
     EPwm3Regs.TBCTR = 0x0000;
     EPwm3Regs.TBPRD = p->PWM.TBPRD;
     EPwm3Regs.TBCTL.bit.CTRMODE = TB_COUNT_UPDOWN;
@@ -249,7 +250,7 @@ static void Inverter_EPWM3_Init(InverterController *p)
  * @brief                    配置逆变从模块 ePWM4 的相位、死区和动作限定。
  * @param[in] p              逆变器句柄，包含配置、生效参数和运行状态。
  * @return                   无。
- * @note                     载波相位与正弦表使用同一生效调制模式。
+ * @note                     按一次性同步方案固定反相载波，调制模式仅决定表值和更新算法。
  */
 static void Inverter_EPWM4_Init(InverterController *p)
 {
@@ -257,8 +258,8 @@ static void Inverter_EPWM4_Init(InverterController *p)
 
     EALLOW;
 
-    // 时基：ePWM4 作为从模块，接收并透传 ePWM3 同步信号。
-    EPwm4Regs.TBCTL.bit.SYNCOSEL = TB_SYNC_IN;
+    // 时基：ePWM4 直接接收 ePWM1 的一次性同步脉冲，不向后转发。
+    EPwm4Regs.TBCTL.bit.SYNCOSEL = TB_SYNC_DISABLE;
     EPwm4Regs.TBCTL.bit.PHSEN = TB_ENABLE;
     EPwm4Regs.TBCTR = 0x0000;
     EPwm4Regs.TBPRD = p->PWM.TBPRD;
@@ -267,17 +268,9 @@ static void Inverter_EPWM4_Init(InverterController *p)
     EPwm4Regs.TBCTL.bit.CLKDIV = TB_DIV1;
     EPwm4Regs.TBCTL.bit.PRDLD = TB_SHADOW;
 
-    // 普通单极性采用同相载波，倍频模式从周期峰值向下计数。
-    if (p->PWM.ModulationMode == INVERTER_MODULATION_UNIPOLAR)
-    {
-        EPwm4Regs.TBPHS.half.TBPHS = 0;
-        EPwm4Regs.TBCTL.bit.PHSDIR = TB_UP;
-    }
-    else
-    {
-        EPwm4Regs.TBPHS.half.TBPHS = p->PWM.TBPRD;
-        EPwm4Regs.TBCTL.bit.PHSDIR = TB_DOWN;
-    }
+    // 同步后从周期峰值向下计数，与 ePWM3 建立约 180° 载波相位差。
+    EPwm4Regs.TBPHS.half.TBPHS = p->PWM.TBPRD;
+    EPwm4Regs.TBCTL.bit.PHSDIR = TB_DOWN;
     // 比较：与主模块一致，A/B 影子寄存器均在本模块零点装载。
     EPwm4Regs.CMPCTL.bit.SHDWAMODE = CC_SHADOW;
     EPwm4Regs.CMPCTL.bit.SHDWBMODE = CC_SHADOW;
@@ -346,6 +339,13 @@ void Inverter_BackgroundTask(InverterController *p)
 {
     // 只有句柄有效且初始化成功，才允许处理启动条件。
     if ((p == 0) || (p->State.Initialized == 0U))
+    {
+        return;
+    }
+    // 同步事件未全部到达时保持 Trip-Zone 封锁，前台继续等待，不阻塞 ISR。
+    if ((EPwm2Regs.TBSTS.bit.SYNCI == 0U) ||
+        (EPwm3Regs.TBSTS.bit.SYNCI == 0U) ||
+        (EPwm4Regs.TBSTS.bit.SYNCI == 0U))
     {
         return;
     }

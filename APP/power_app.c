@@ -48,6 +48,15 @@ void PowerApp_Start(void)
     EPWMOpenLoop_Start(GetEPWM2OpenLoopHandle());               // 请求启动 LLC，初始化失败时保持关断。
 
     EPWM_TimeBase_Start();                                      // 启动全局时基，逆变器继续等待延时启动。
+
+    // 清除旧同步事件锁存，再由 ePWM1 发出一次同步脉冲。
+    EALLOW;
+    EPwm2Regs.TBSTS.bit.SYNCI = 1;
+    EPwm3Regs.TBSTS.bit.SYNCI = 1;
+    EPwm4Regs.TBSTS.bit.SYNCI = 1;
+    EDIS;
+    EPWM_SoftwareSync();                                        // 逆变器前台确认同步完成后才允许解除封锁。
+
     EINT;                                                       // 开放已配置的中断。
     ERTM;                                                       // 允许实时调试。
 }

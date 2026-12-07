@@ -12,10 +12,10 @@
 // 数组容量属于编译期常量；其余调参集中在句柄的 Config 中。
 #define INVERTER_SINE_TABLE_POINTS 1000U
 
-// 模式同时决定表值格式、ePWM4 相位和更新算法，初始化时统一应用。
+// 模式决定表值格式和更新算法；载波相位按一次性同步方案固定相差约 180°。
 typedef enum
 {
-    INVERTER_MODULATION_UNIPOLAR = 0,                           // 普通单极性，同相载波
+    INVERTER_MODULATION_UNIPOLAR = 0,                           // 普通单极性，ePWM4 按半周固定电平
     INVERTER_MODULATION_UNIPOLAR_DOUBLE_FREQ                    // 单极性倍频，反相载波
 } InverterModulationMode;
 

@@ -18,6 +18,7 @@ void EPWM3_Init(Uint16 tbprd);
 void EPWM4_Init(Uint16 tbprd);
 void EPWM5_Init(Uint16 tbprd);
 void EPWM6_Init(Uint16 tbprd);
+void EPWM_SoftwareSync(void);                              // 启动时由 ePWM1 发出一次软件同步脉冲
 void EPWM_TimeBase_Freeze(void);                           // 冻结所有ePWM时基计数器
 void EPWM_TimeBase_Start(void);                            // 解除冻结并启动所有ePWM时基计数器
 
