@@ -10,7 +10,7 @@
 static EPWMOpenLoopController epwm1_openloop_controller =
 {
     EPWM_OPEN_LOOP_1,
-    {150000000.0f, 160000.0f, 0.5f, 0.1f},                      // CPU Hz、PWM Hz、占空比、死区 us
+    {150000000.0f, 160000.0f, 0.24f, 0.2f},                      // CPU Hz、PWM Hz、占空比、死区 us
     {0},
     {0.0f, 0U, 0U}
 };
