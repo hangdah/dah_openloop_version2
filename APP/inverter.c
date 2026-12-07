@@ -21,7 +21,7 @@ static InverterController inverter_controller =
         50.0f,                                                  // 正弦频率，Hz
         0.78f,                                                  // 调制度
         0.3f,                                                   // ePWM3 死区，us
-        5.0f,                                                   // ePWM4 死区，us
+        0.3f,                                                   // ePWM4 死区，us
         100.0f,                                                 // 启动等待，ms
         0.95f,                                                  // 普通单极性调制限幅
         0.05f,                                                  // 倍频占空比下限
@@ -185,13 +185,52 @@ static Uint16 Inverter_PWMValues_Init(InverterController *p)
  */
 static void Inverter_EPWM3_Init(InverterController *p)
 {
-    EPWM3_Init(p->PWM.TBPRD);                                   // 复用底层 GPIO、时基、AQ 和 TZ 配置，将 ePWM3 设为主模块。
+    InitEPwm3Gpio();                                            // 配置 ePWM3A/ePWM3B 对应的 GPIO 复用。
 
     EALLOW;
+
+    // 时基：ePWM3 作为逆变主模块，在计数器零点输出同步信号。
+    EPwm3Regs.TBCTL.bit.SYNCOSEL = TB_CTR_ZERO;
+    EPwm3Regs.TBCTL.bit.PHSEN = TB_DISABLE;
+    EPwm3Regs.TBPHS.half.TBPHS = 0;
+    EPwm3Regs.TBCTR = 0x0000;
+    EPwm3Regs.TBPRD = p->PWM.TBPRD;
+    EPwm3Regs.TBCTL.bit.CTRMODE = TB_COUNT_UPDOWN;
+    EPwm3Regs.TBCTL.bit.HSPCLKDIV = TB_DIV1;
+    EPwm3Regs.TBCTL.bit.CLKDIV = TB_DIV1;
+    EPwm3Regs.TBCTL.bit.PRDLD = TB_SHADOW;
+
+    // 比较：A/B 均使用影子寄存器，在计数器零点装载。
+    EPwm3Regs.CMPCTL.bit.SHDWAMODE = CC_SHADOW;
+    EPwm3Regs.CMPCTL.bit.SHDWBMODE = CC_SHADOW;
+    EPwm3Regs.CMPCTL.bit.LOADAMODE = CC_CTR_ZERO;
+    EPwm3Regs.CMPCTL.bit.LOADBMODE = CC_CTR_ZERO;
+
+    // 动作限定：向上比较时清零，向下比较时置位，零点不动作。
+    EPwm3Regs.AQCTLA.bit.ZRO = AQ_NO_ACTION;
+    EPwm3Regs.AQCTLA.bit.CAU = AQ_CLEAR;
+    EPwm3Regs.AQCTLA.bit.CAD = AQ_SET;
+    EPwm3Regs.AQCTLB.bit.ZRO = AQ_NO_ACTION;
+    EPwm3Regs.AQCTLB.bit.CBU = AQ_CLEAR;
+    EPwm3Regs.AQCTLB.bit.CBD = AQ_SET;
+
+    // 死区：以 A 为输入生成高有效互补输出，双沿死区取自句柄。
+    EPwm3Regs.DBCTL.bit.OUT_MODE = DB_FULL_ENABLE;
+    EPwm3Regs.DBCTL.bit.POLSEL = DB_ACTV_HIC;
+    EPwm3Regs.DBCTL.bit.IN_MODE = DBA_ALL;
     EPwm3Regs.DBRED = p->PWM.EPWM3DeadTime;                     // 装载死区；AQ 软件强制命令在零点装载，与比较值更新时刻配套。
     EPwm3Regs.DBFED = p->PWM.EPWM3DeadTime;
     EPwm3Regs.AQSFRC.bit.RLDCSF = 0;
     EPwm3Regs.AQCSFRC.all = 0;
+
+    // Trip-Zone：保留 TZ1 单次触发，故障时 A/B 均强制为低电平。
+    EPwm3Regs.TZSEL.bit.OSHT1 = TZ_ENABLE;
+    EPwm3Regs.TZCTL.bit.TZA = TZ_FORCE_LO;
+    EPwm3Regs.TZCTL.bit.TZB = TZ_FORCE_LO;
+    EPwm3Regs.TZCLR.all = 0xffff;
+    EPwm3Regs.TZEINT.all = 0;
+    EPwm3Regs.TZFRC.bit.OST = 1;                               // 初始化期间封锁输出，等待逆变器启动逻辑解除。
+
     EPwm3Regs.ETSEL.bit.SOCAEN = 0;                             // 本工程不使用 ePWM 触发 ADC。
     EPwm3Regs.ETSEL.bit.SOCBEN = 0;
     EPwm3Regs.ETSEL.bit.INTEN = 0;
@@ -214,10 +253,21 @@ static void Inverter_EPWM3_Init(InverterController *p)
  */
 static void Inverter_EPWM4_Init(InverterController *p)
 {
-    EPWM4_Init(p->PWM.TBPRD);                                   // 使用与主模块相同的周期，接收 ePWM3 同步信号。
+    InitEPwm4Gpio();                                            // 配置 ePWM4A/ePWM4B 对应的 GPIO 复用。
+
+    EALLOW;
+
+    // 时基：ePWM4 作为从模块，接收并透传 ePWM3 同步信号。
+    EPwm4Regs.TBCTL.bit.SYNCOSEL = TB_SYNC_IN;
+    EPwm4Regs.TBCTL.bit.PHSEN = TB_ENABLE;
+    EPwm4Regs.TBCTR = 0x0000;
+    EPwm4Regs.TBPRD = p->PWM.TBPRD;
+    EPwm4Regs.TBCTL.bit.CTRMODE = TB_COUNT_UPDOWN;
+    EPwm4Regs.TBCTL.bit.HSPCLKDIV = TB_DIV1;
+    EPwm4Regs.TBCTL.bit.CLKDIV = TB_DIV1;
+    EPwm4Regs.TBCTL.bit.PRDLD = TB_SHADOW;
 
     // 普通单极性采用同相载波，倍频模式从周期峰值向下计数。
-    EALLOW;
     if (p->PWM.ModulationMode == INVERTER_MODULATION_UNIPOLAR)
     {
         EPwm4Regs.TBPHS.half.TBPHS = 0;
@@ -228,10 +278,37 @@ static void Inverter_EPWM4_Init(InverterController *p)
         EPwm4Regs.TBPHS.half.TBPHS = p->PWM.TBPRD;
         EPwm4Regs.TBCTL.bit.PHSDIR = TB_DOWN;
     }
+    // 比较：与主模块一致，A/B 影子寄存器均在本模块零点装载。
+    EPwm4Regs.CMPCTL.bit.SHDWAMODE = CC_SHADOW;
+    EPwm4Regs.CMPCTL.bit.SHDWBMODE = CC_SHADOW;
+    EPwm4Regs.CMPCTL.bit.LOADAMODE = CC_CTR_ZERO;
+    EPwm4Regs.CMPCTL.bit.LOADBMODE = CC_CTR_ZERO;
+
+    // 动作限定：向上比较时清零，向下比较时置位，零点不动作。
+    EPwm4Regs.AQCTLA.bit.ZRO = AQ_NO_ACTION;
+    EPwm4Regs.AQCTLA.bit.CAU = AQ_CLEAR;
+    EPwm4Regs.AQCTLA.bit.CAD = AQ_SET;
+    EPwm4Regs.AQCTLB.bit.ZRO = AQ_NO_ACTION;
+    EPwm4Regs.AQCTLB.bit.CBU = AQ_CLEAR;
+    EPwm4Regs.AQCTLB.bit.CBD = AQ_SET;
+
+    // 死区：以 A 为输入生成高有效互补输出，双沿死区取自句柄。
+    EPwm4Regs.DBCTL.bit.OUT_MODE = DB_FULL_ENABLE;
+    EPwm4Regs.DBCTL.bit.POLSEL = DB_ACTV_HIC;
+    EPwm4Regs.DBCTL.bit.IN_MODE = DBA_ALL;
     EPwm4Regs.DBRED = p->PWM.EPWM4DeadTime;                     // 装载从模块死区并清旧 AQ 强制，避免重新初始化后残留固定电平。
     EPwm4Regs.DBFED = p->PWM.EPWM4DeadTime;
     EPwm4Regs.AQSFRC.bit.RLDCSF = 0;
     EPwm4Regs.AQCSFRC.all = 0;
+
+    // Trip-Zone：保留 TZ1 单次触发，故障时 A/B 均强制为低电平。
+    EPwm4Regs.TZSEL.bit.OSHT1 = TZ_ENABLE;
+    EPwm4Regs.TZCTL.bit.TZA = TZ_FORCE_LO;
+    EPwm4Regs.TZCTL.bit.TZB = TZ_FORCE_LO;
+    EPwm4Regs.TZCLR.all = 0xffff;
+    EPwm4Regs.TZEINT.all = 0;
+    EPwm4Regs.TZFRC.bit.OST = 1;                               // 初始化期间封锁输出，等待逆变器启动逻辑解除。
+
     EPwm4Regs.ETSEL.bit.SOCAEN = 0;                             // 从模块不触发 ADC，也不重复产生更新中断，统一由 ePWM3 调度。
     EPwm4Regs.ETSEL.bit.SOCBEN = 0;
     EPwm4Regs.ETSEL.bit.INTEN = 0;
